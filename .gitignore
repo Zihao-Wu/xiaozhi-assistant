@@ -126,3 +126,5 @@ GoogleService-Info.plist
 .DS_Store
 .AppleDouble
 .LSOverride
+# WorkBuddy 本地数据
+.workbuddy/
