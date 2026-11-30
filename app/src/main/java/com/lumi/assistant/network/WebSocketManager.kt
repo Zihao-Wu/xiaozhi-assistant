@@ -15,14 +15,28 @@ class WebSocketManager(
     private val otaManager: OtaManager
 ) {
     private companion object {
-        /** 握手成功后极短时间内被断开 → 判定为服务端拒绝（token 失效），官方云返回 1005 */
+        /**
+         * 握手成功后极短时间内被断开。
+         *
+         * 实测服务端（api.tenclass.net）对同一 Device-Id 只保留一个会话：
+         * 前一个会话未被正常释放时，新连接会在握手成功后被立刻用 Close(无状态码=1005) 断开，
+         * 且每次失败都会让"锁定"状态延续。因此这里只把它当作"需要放慢重连"的信号，
+         * 绝不当成 token 失效——token 是否有效只有 OTA 能判断。
+         */
         private const val INSTANT_CLOSE_THRESHOLD_MS = 3000L
-        /** 连续被拒多少次后停止重连，转交上层重新激活 */
-        private const val MAX_CONSECUTIVE_REJECTIONS = 2
+
+        /** 基础退避 5s，指数增长，最长 120s：频繁重连会把服务端锁定时间越拖越长 */
+        private const val BASE_BACKOFF_MS = 5000L
+        private const val MAX_BACKOFF_MS = 120_000L
+
+        /** 重连次数上限。达到后停止并交给上层决定，避免无限循环拖住服务端 */
+        private const val MAX_RECONNECT_ATTEMPTS = 6
     }
 
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        // 保持会话存活：长时间无数据的会话会被服务端回收，回收瞬间新连接反而会被判为冲突
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
     private val reconnectHandler = Handler(Looper.getMainLooper())
@@ -51,15 +65,18 @@ class WebSocketManager(
     @Volatile
     private var shouldReconnect = false
 
-    /** 本轮连续重连次数（连接成功即清零） */
+    /** 本轮连续重连次数（连接稳定后清零） */
     private var reconnectAttempts = 0
-    private val maxReconnectAttempts = 10
+    private val maxReconnectAttempts = MAX_RECONNECT_ATTEMPTS
 
     /** 本次连接 onOpen 的时间戳，用于识别"刚连上就被踢" */
     private var openedAt = 0L
 
-    /** 连续被服务端拒绝的次数，达到阈值判定 token 失效 */
-    private var consecutiveRejections = 0
+    /** 连续"连上即被断"的次数，仅用于日志与退避策略，不代表凭据失效 */
+    private var instantCloseStreak = 0
+
+    /** 最近一次断开是否发生在连接稳定存活之后 */
+    private var lastCloseWasStable = false
 
     // 回调
     var onConnectionStateChange: ((Boolean) -> Unit)? = null
@@ -71,15 +88,19 @@ class WebSocketManager(
     var onEmotionChange: ((String) -> Unit)? = null
     var onTtsSentence: ((String) -> Unit)? = null
 
-    /** token 被服务端判定失效（连上即被断开）→ 由上层清除绑定并重新激活 */
-    var onAuthRejected: (() -> Unit)? = null
+    /**
+     * 重连次数耗尽后的回调。
+     *
+     * 语义只是"这一轮自动重连结束了"，**不代表绑定失效**——是否仍绑定由上层再向 OTA 确认。
+     */
+    var onConnectionExhausted: (() -> Unit)? = null
 
     fun connect(wsUrl: String) {
         // 保存URL用于重连
         currentWsUrl = wsUrl
         shouldReconnect = true
         reconnectAttempts = 0
-        consecutiveRejections = 0
+        instantCloseStreak = 0
 
         // 取消之前的重连尝试
         reconnectHandler.removeCallbacks(reconnectRunnable)
@@ -118,7 +139,10 @@ class WebSocketManager(
             Log.w(TAG, "token 为空，连接可能被服务端拒绝")
         }
 
-        webSocket = client.newWebSocket(requestBuilder.build(), listener(myGeneration))
+        val request = requestBuilder.build()
+        Log.d(TAG, "握手请求头: url=${request.url} headers=${request.headers}")
+
+        webSocket = client.newWebSocket(request, listener(myGeneration))
     }
 
     /** 统一构造监听器，所有回调先校验连接代号，过期回调一律忽略 */
@@ -132,9 +156,12 @@ class WebSocketManager(
                 return
             }
             Log.i(TAG, "WebSocket connected successfully (gen=$myGeneration)")
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "101 响应头: code=${response.code} message=${response.message} headers=${response.headers}")
+            }
             connected = true
             openedAt = System.currentTimeMillis()
-            reconnectAttempts = 0 // 连接成功，重置本轮重连计数
+            // 注意：不要在这里清零 reconnectAttempts，否则"连上即断"会让退避永远停在第一档
             onConnectionStateChange?.invoke(true)
             sendHelloMessage()
         }
@@ -184,32 +211,29 @@ class WebSocketManager(
         val livedMs = if (openedAt > 0) System.currentTimeMillis() - openedAt else 0L
         openedAt = 0L
 
+        // 连接曾经稳定存活过 → 视为普通断线，重置退避档位
+        lastCloseWasStable = livedMs > INSTANT_CLOSE_THRESHOLD_MS
+        if (lastCloseWasStable) {
+            reconnectAttempts = 0
+            instantCloseStreak = 0
+        }
+
         // 正常关闭：用户主动断开或服务端正常下线，不重连
         if (code == 1000) {
             Log.i(TAG, "连接正常关闭，不重连")
             return
         }
 
-        // 握手成功但几乎立刻被断开 → 多半是 token 被服务端拒绝（官方云用 1005）
-        val rejected = livedMs in 1..INSTANT_CLOSE_THRESHOLD_MS ||
-            code == 1005 || code == 4001 || code == 4003
-        if (rejected) {
-            consecutiveRejections++
+        // 握手成功后立刻被断开：服务端常见的"上一会话尚未释放"表现，不是凭据问题
+        if (livedMs in 1..INSTANT_CLOSE_THRESHOLD_MS || code == 1005) {
+            instantCloseStreak++
             Log.w(
                 TAG,
                 "连接建立 ${livedMs}ms 即被断开 (code=$code, reason=$reason)，" +
-                    "连续第 $consecutiveRejections/$MAX_CONSECUTIVE_REJECTIONS 次"
+                    "连续第 $instantCloseStreak 次；疑似服务端会话未释放，放慢重连节奏"
             )
-            if (consecutiveRejections >= MAX_CONSECUTIVE_REJECTIONS) {
-                Log.e(TAG, "token 疑似失效，停止重连，转交上层重新激活")
-                shouldReconnect = false
-                consecutiveRejections = 0
-                reconnectHandler.removeCallbacks(reconnectRunnable)
-                onAuthRejected?.invoke()
-                return
-            }
         } else {
-            consecutiveRejections = 0
+            instantCloseStreak = 0
         }
 
         scheduleReconnect()
@@ -218,7 +242,9 @@ class WebSocketManager(
     private fun scheduleReconnect() {
         if (!shouldReconnect) return
         if (reconnectAttempts >= maxReconnectAttempts) {
-            Log.e(TAG, "Max reconnect attempts reached, giving up")
+            Log.e(TAG, "自动重连已达上限($maxReconnectAttempts 次)，停止重连，交由上层处理")
+            shouldReconnect = false
+            onConnectionExhausted?.invoke()
             return
         }
 
@@ -226,7 +252,16 @@ class WebSocketManager(
         reconnectHandler.removeCallbacks(reconnectRunnable)
 
         reconnectAttempts++
-        val delayMs = minOf(1000L * reconnectAttempts, 30000L) // 最多延迟30秒
+
+        // 服务端对空闲会话有约 60s 的回收，稳定连接被回收后应尽快接回（0.5s）；
+        // 只有"连上就被断"这种异常情况才需要指数退避，避免把服务端的锁拖长。
+        val delayMs = if (lastCloseWasStable) {
+            500L
+        } else {
+            val exp = (reconnectAttempts - 1).coerceAtMost(5)
+            minOf(BASE_BACKOFF_MS shl exp, MAX_BACKOFF_MS)
+        }
+        lastCloseWasStable = false
         Log.i(TAG, "Scheduling reconnect in ${delayMs}ms (attempt $reconnectAttempts/$maxReconnectAttempts)")
 
         reconnectHandler.postDelayed(reconnectRunnable, delayMs)

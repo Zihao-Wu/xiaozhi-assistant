@@ -175,14 +175,60 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: token 失效 → 清除绑定并重新取验证码
-        webSocketManager.onAuthRejected = {
-            Log.w(TAG, "⚠️ 服务端拒绝了当前 token，清除本地绑定并重新获取激活码")
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 自动重连耗尽 → 向 OTA 复核绑定状态
+        // 注意：连不上**不等于**绑定失效。实测服务端对同一设备只保留一个会话，
+        // 旧会话未释放时新连接会被立刻断开。这里绝不清除本地绑定，只按 OTA 的结论决定。
+        webSocketManager.onConnectionExhausted = {
+            Log.w(TAG, "⚠️ 自动重连已达上限，向 OTA 复核绑定状态")
             mainHandler.post {
-                webSocketManager.disconnect()
-                otaManager.clearBinding()
-                _state.update { it.copy(isConnected = false, isSpeaking = false) }
-                startOtaActivationFlow()
+                viewModelScope.launch {
+                    when (val result = otaManager.checkVersion()) {
+                        is OtaResult.NeedActivation -> {
+                            val code = result.activation.code
+                            val message = result.activation.message
+                                ?.takeIf { m -> code == null || !m.contains(code) }
+                            Log.w(TAG, "🔑 服务端判定设备未绑定，回到验证码流程")
+                            _state.update {
+                                it.copy(
+                                    isConnected = false,
+                                    isSpeaking = false,
+                                    activation = ActivationState(
+                                        isActivated = false,
+                                        code = code,
+                                        message = message
+                                    )
+                                )
+                            }
+                            startActivationPolling()
+                        }
+
+                        is OtaResult.Bound -> {
+                            // 仍是已绑定：说明只是服务端会话没释放，保留绑定，等用户稍后重试
+                            Log.w(TAG, "服务端仍判定已绑定，保留凭据不重激活；稍后可手动重试")
+                            _state.update {
+                                it.copy(
+                                    isConnected = false,
+                                    isSpeaking = false,
+                                    activation = it.activation.copy(
+                                        isActivated = true,
+                                        error = "服务端会话尚未释放，请稍后到设置页点\"重新连接\""
+                                    )
+                                )
+                            }
+                        }
+
+                        else -> {
+                            Log.w(TAG, "OTA 复核失败，保留现有绑定")
+                            _state.update {
+                                it.copy(
+                                    isConnected = false,
+                                    isSpeaking = false,
+                                    activation = it.activation.copy(error = "连接失败，请检查网络后重试")
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         // $XBH_AI_PATCH_END official-xiaozhi-ota
@@ -344,7 +390,7 @@ class VoiceAssistantViewModel @Inject constructor(
     fun connect() {
         // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 优先使用 OTA 下发的地址
         val url = otaManager.wsUrl.takeIf { it.isNotEmpty() } ?: _state.value.wsUrl
-        Log.d(TAG, "Connecting to: $url (OTA bound=${otaManager.isBound})")
+        Log.d(TAG, "Connecting to: $url (本地凭据=${otaManager.hasLocalCredentials})")
         if (url.isNotEmpty()) {
             webSocketManager.connect(url)
         } else {
@@ -378,19 +424,9 @@ class VoiceAssistantViewModel @Inject constructor(
             }
             Log.i(TAG, "✅ 网络就绪，开始 OTA 激活")
 
-            // 2. 先检查本地是否已有绑定
-            if (otaManager.isBound) {
-                Log.i(TAG, "🔑 本地已有绑定，直接连接: ${otaManager.wsUrl}")
-                _state.update {
-                    it.copy(
-                        activation = ActivationState(isActivated = true),
-                        wsUrl = otaManager.wsUrl
-                    )
-                }
-                mainHandler.postDelayed({ connect() }, 300)
-                return@launch
-            }
-
+            // 2. 不再信任本地缓存的 token：该部署下 token 恒为 test-token，
+            //    未绑定与已绑定无差别，只有服务端响应里的 activation 段能区分。
+            //    因此每次都向 OTA 询问一次（单次请求约 200ms），以服务端结果为准。
             // 请求 OTA check version
             when (val result = otaManager.checkVersion()) {
                 is OtaResult.Bound -> {
@@ -485,10 +521,16 @@ class VoiceAssistantViewModel @Inject constructor(
         }
     }
 
-    /** 手动重新触发激活（设置页"重新绑定"按钮） */
+    /**
+     * 手动重试（设置页按钮）。
+     *
+     * 不销毁本地绑定：先优雅关闭现有连接释放服务端会话，再交由 OTA 判定——
+     * 服务端说已绑定就直接重连，说未绑定才回到验证码流程。
+     */
     fun retryActivation() {
-        otaManager.clearBinding()
+        Log.i(TAG, "手动重试：释放会话并重新走 OTA 判定")
         mainHandler.removeCallbacks(activationRunnable)
+        webSocketManager.disconnect()
         startOtaActivationFlow()
     }
 
