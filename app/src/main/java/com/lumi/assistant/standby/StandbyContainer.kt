@@ -31,7 +31,8 @@ fun StandbyContainer(
     wakeupKeyword: String,
     onNavigateToSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    navController: NavHostController = rememberNavController()
+    navController: NavHostController = rememberNavController(),
+    onTapVoiceBar: () -> Unit = {}
 ) {
     // 当前页面的插槽配置
     var currentSlotConfig by remember { mutableStateOf(SlotConfiguration.Default) }
@@ -75,7 +76,8 @@ fun StandbyContainer(
             slotConfiguration = currentSlotConfig,
             assistantState = state,
             wakeupKeyword = wakeupKeyword,
-            onNavigateToSettings = onNavigateToSettings
+            onNavigateToSettings = onNavigateToSettings,
+            onTapVoiceBar = onTapVoiceBar
         )
 
         // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 未绑定时显示 6 位验证码浮层

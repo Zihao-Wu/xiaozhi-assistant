@@ -253,7 +253,13 @@ class VoiceAssistantViewModel @Inject constructor(
         webSocketManager.onSttResult = { text ->
             if (text.isNotEmpty()) {
                 mainHandler.post {
-                    addMessage(Message(content = text, isFromUser = true))
+                    // $XBH_AI_PATCH chat-test-page: 服务端会把同一句识别结果回显，
+                    // 若本地已经添加过同样内容就不再重复（否则聊天页会出现两条一样的用户消息）
+                    val last = _state.value.messages.lastOrNull()
+                    if (!(last != null && last.isFromUser && last.content == text)) {
+                        addMessage(Message(content = text, isFromUser = true))
+                    }
+                    resetAiStream()
                 }
             }
         }
@@ -261,7 +267,9 @@ class VoiceAssistantViewModel @Inject constructor(
         webSocketManager.onLlmResponse = { text ->
             if (text.isNotEmpty()) {
                 mainHandler.post {
-                    addMessage(Message(content = text, isFromUser = false))
+                    // llm 事件多为表情/片段，真正的回复文本走 tts.sentence，
+                    // 统一交给 appendAiText 累积，避免一条回复被拆成多个气泡
+                    appendAiText(text)
                 }
             }
         }
@@ -271,6 +279,7 @@ class VoiceAssistantViewModel @Inject constructor(
                 _state.update { it.copy(isSpeaking = speaking) }
                 if (!speaking) {
                     audioPlayer.clear()
+                    resetAiStream()
 
                     // 如果当前是PLAYING状态，播放完成后返回IDLE
                     if (_state.value.currentState == AssistantState.PLAYING) {
@@ -303,7 +312,7 @@ class VoiceAssistantViewModel @Inject constructor(
         webSocketManager.onTtsSentence = { text ->
             if (text.isNotEmpty()) {
                 mainHandler.post {
-                    addMessage(Message(content = text, isFromUser = false))
+                    appendAiText(text)
                 }
             }
         }
@@ -596,9 +605,84 @@ class VoiceAssistantViewModel @Inject constructor(
         _state.update { it.copy(messages = it.messages + message) }
     }
 
+    // $XBH_AI_PATCH_BEGIN chat-test-page: AI 回复按句聚合
+    /** 当前正在生成的 AI 消息 id，null 表示下一条片段开新气泡 */
+    private var aiMessageId: Long? = null
+    private val aiTextBuffer = StringBuilder()
+
+    private fun resetAiStream() {
+        aiMessageId = null
+        aiTextBuffer.setLength(0)
+    }
+
+    /** 把流式片段并入同一条 AI 消息，避免一条回复被拆成多条 */
+    private fun appendAiText(fragment: String) {
+        val piece = fragment.trim()
+        if (piece.isEmpty()) return
+        // 纯表情不单独成条：表情已通过 emotion 驱动表情组件
+        if (isEmojiOnly(piece) && aiTextBuffer.isEmpty()) return
+
+        if (aiTextBuffer.isNotEmpty()) aiTextBuffer.append('\n')
+        aiTextBuffer.append(piece)
+        val merged = aiTextBuffer.toString()
+
+        val id = aiMessageId
+        if (id == null) {
+            val message = Message(id = System.nanoTime(), content = merged, isFromUser = false)
+            aiMessageId = message.id
+            _state.update { it.copy(messages = it.messages + message) }
+        } else {
+            _state.update { current ->
+                current.copy(
+                    messages = current.messages.map {
+                        if (it.id == id) it.copy(content = merged) else it
+                    }
+                )
+            }
+        }
+    }
+
+    /** 判断片段是否只有表情/符号，没有实际文字 */
+    private fun isEmojiOnly(text: String): Boolean =
+        text.none { ch -> ch.isLetterOrDigit() || ch.code in 0x4E00..0x9FFF }
+    // $XBH_AI_PATCH_END chat-test-page
+
     fun clearMessages() {
         _state.update { it.copy(messages = emptyList()) }
     }
+
+    // $XBH_AI_PATCH_BEGIN chat-test-page: 文本对话（不走录音，用于验证云端链路）
+    /**
+     * 以文本方式发起一轮对话。
+     *
+     * 链路：listen(state=detect, text) → 服务端 stt/llm/tts → 回调更新 messages。
+     * 不依赖唤醒与录音，适合排查"是连不上"还是"语音链路有问题"。
+     */
+    fun sendChatText(text: String) {
+        val content = text.trim()
+        if (content.isEmpty()) return
+
+        if (!_state.value.isConnected) {
+            Log.w(TAG, "未连接，丢弃文本消息: $content")
+            addMessage(
+                Message(
+                    content = if (_state.value.activation.isActivated) {
+                        "尚未连接到服务器，请稍后点\"重新连接\"再试。"
+                    } else {
+                        "设备还未绑定。请先在 xiaozhi.me 输入验证码完成绑定。"
+                    },
+                    isFromUser = false
+                )
+            )
+            return
+        }
+
+        resetAiStream()
+        addMessage(Message(id = System.nanoTime(), content = content, isFromUser = true))
+        webSocketManager.sendTextMessage(content)
+        Log.i(TAG, "📤 发送文本对话: $content")
+    }
+    // $XBH_AI_PATCH_END chat-test-page
 
     // ===== 唤醒相关方法 =====
 
@@ -697,6 +781,10 @@ class VoiceAssistantViewModel @Inject constructor(
      * 处理唤醒成功
      */
     private fun handleWakeupSuccess() {
+        // 唤醒反馈：先给"我听到了"的确定性回应，否则用户不知道是没识别还是没反应
+        playBeep()
+        vibrate(60)
+
         // 更新状态
         _state.update {
             it.copy(
@@ -767,6 +855,49 @@ class VoiceAssistantViewModel @Inject constructor(
             Log.e(TAG, "Play beep failed", e)
         }
     }
+
+    /** 短震动：作为唤醒/开始聆听的触觉反馈 */
+    private fun vibrate(durationMs: Long = 50) {
+        try {
+            val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(durationMs)
+        } catch (e: Exception) {
+            Log.w(TAG, "Vibrate failed: ${e.message}")
+        }
+    }
+
+    // $XBH_AI_PATCH_BEGIN wake-feedback: 手动点击开始说话（不依赖唤醒词）
+    /**
+     * 点击语音栏直接开始一轮对话。
+     *
+     * 本地唤醒词受模型限制（内置模型是英文 "hello world"），说中文不会触发；
+     * 提供这条手动通路，既保证设备可用，也便于单独验证"录音→识别→回复"链路。
+     */
+    fun startManualListening() {
+        if (!_state.value.isConnected) {
+            Log.w(TAG, "未连接，忽略手动开始说话")
+            _state.update { it.copy(wakeupStatus = "尚未连接服务器") }
+            playBeep()
+            return
+        }
+        if (_state.value.isRecording) {
+            Log.d(TAG, "已在录音中，忽略重复点击")
+            return
+        }
+
+        Log.i(TAG, "🎤 手动触发录音")
+        playBeep()
+        vibrate(40)
+        _state.update { it.copy(isWakeupTriggered = true, wakeupStatus = "正在录音...") }
+
+        // 录音期间释放唤醒引擎，避免两个录音通道互相抢占麦克风
+        if (_state.value.isWakeupListening) {
+            stopWakeupListening()
+        }
+        startRecordingAfterWakeup()
+    }
+    // $XBH_AI_PATCH_END wake-feedback
 
     /**
      * 设置提示音生成器

@@ -29,7 +29,8 @@ fun ComponentSlotLayer(
     assistantState: VoiceAssistantState,
     wakeupKeyword: String,
     onNavigateToSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onTapVoiceBar: () -> Unit = {}
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         // 模糊遮罩背景（语音唤醒时显示，盖住底层页面）
@@ -51,6 +52,7 @@ fun ComponentSlotLayer(
             assistantState = assistantState,
             wakeupKeyword = wakeupKeyword,
             onNavigateToSettings = onNavigateToSettings,
+            onTapVoiceBar = onTapVoiceBar,
             modifier = Modifier.windowInsetsPadding(
                 WindowInsets.systemBars.only(WindowInsetsSides.Top)
             )
@@ -63,6 +65,7 @@ fun ComponentSlotLayer(
             assistantState = assistantState,
             wakeupKeyword = wakeupKeyword,
             onNavigateToSettings = onNavigateToSettings,
+            onTapVoiceBar = onTapVoiceBar,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
@@ -100,7 +103,8 @@ private fun BoxScope.RenderSlot(
     assistantState: VoiceAssistantState,
     wakeupKeyword: String,
     onNavigateToSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onTapVoiceBar: () -> Unit = {}
 ) {
     when (slotConfig) {
         is SlotConfig.Component -> {
@@ -127,7 +131,8 @@ private fun BoxScope.RenderSlot(
                             waveformBars = assistantState.waveformBars,
                             messages = assistantState.messages,
                             wakeupKeyword = wakeupKeyword,
-                            modifier = modifier.alpha(slotConfig.alpha)
+                            modifier = modifier.alpha(slotConfig.alpha),
+                            onTap = onTapVoiceBar
                         )
                     }
                     ComponentType.VOICE_ASSISTANT -> {

@@ -1,5 +1,6 @@
 package com.lumi.assistant.standby.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -26,10 +27,15 @@ fun VoiceBarComponent(
     waveformBars: List<Float>,
     messages: List<Message>,
     wakeupKeyword: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit = {}
 ) {
     Surface(
-        modifier = modifier.height(80.dp),
+        modifier = modifier
+            .height(80.dp)
+            // $XBH_AI_PATCH_BEGIN wake-feedback: 点击直接开始对话，绕开唤醒词限制
+            .clickable { onTap() },
+            // $XBH_AI_PATCH_END wake-feedback
         shape = RoundedCornerShape(16.dp),
         color = Color.White.copy(alpha = 0.1f)
     ) {
@@ -45,21 +51,30 @@ fun VoiceBarComponent(
                     )
                 }
                 messages.isNotEmpty() -> {
-                    val lastMessage = messages.lastOrNull()
-                    lastMessage?.let { message ->
+                    // 既保留"可以点我说话"的入口提示，又显示最近一条回复，
+                    // 否则对话过后这段提示会永久消失，用户不知道还能点。
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
                         Text(
-                            text = message.content,
-                            fontSize = 16.sp,
+                            text = "轻点说话 · 或说 '$wakeupKeyword'",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.5f)
+                        )
+                        Text(
+                            text = messages.lastOrNull()?.content.orEmpty(),
+                            fontSize = 15.sp,
                             color = Color.White,
                             textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            maxLines = 2
                         )
                     }
                 }
                 else -> {
                     Text(
-                        text = "请说'$wakeupKeyword'唤醒我",
+                        text = "轻点说话 · 或说 '$wakeupKeyword'",
                         fontSize = 14.sp,
                         color = Color.White.copy(alpha = 0.7f)
                     )

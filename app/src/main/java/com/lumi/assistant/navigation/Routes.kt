@@ -9,4 +9,7 @@ object Routes {
 
     /** 设置页面 */
     const val SETTINGS = "settings"
+
+    /** 对话测试页（文本验证云端链路） */
+    const val CHAT = "chat"
 }

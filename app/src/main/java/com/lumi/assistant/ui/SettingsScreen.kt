@@ -29,6 +29,7 @@ fun SettingsScreen(
     activation: ActivationState,
     onRetryActivation: () -> Unit,
     // $XBH_AI_PATCH_END official-xiaozhi-ota
+    onOpenChat: () -> Unit,
     onNavigateBack: () -> Unit,
     onUpdateVadSilenceThreshold: (Long) -> Unit,
     onUpdateVadVolumeThreshold: (Int) -> Unit,
@@ -98,6 +99,21 @@ fun SettingsScreen(
             )
             // $XBH_AI_PATCH_END official-xiaozhi-ota
 
+            // $XBH_AI_PATCH_BEGIN chat-test-page: 对话测试入口
+            SettingsSection(title = "对话测试") {
+                Text(
+                    text = "用文本直接和小智对话，验证云端是否连通。不依赖唤醒和录音。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = onOpenChat,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("打开对话测试")
+                }
+            }
+            // $XBH_AI_PATCH_END chat-test-page
+
             // 唤醒词配置部分
             SettingsSection(title = "唤醒词配置") {
                 var keyword by remember(settings.wakeup.keyword) {
@@ -111,6 +127,16 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+
+                // $XBH_AI_PATCH_BEGIN wake-feedback: 说明本地唤醒词的真实约束
+                Text(
+                    text = "本地唤醒使用 ONNX 模型，唤醒词由模型文件决定，改文字不会改变识别内容。" +
+                        "当前内置模型只识别英文 \"Hello World\"；中文唤醒词需要训练专用模型。" +
+                        "在此之前可以点首页底部的语音条直接说话。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                // $XBH_AI_PATCH_END wake-feedback
 
                 if (keyword != settings.wakeup.keyword) {
                     Button(

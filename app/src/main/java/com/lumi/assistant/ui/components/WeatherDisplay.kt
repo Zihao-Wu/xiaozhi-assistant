@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumi.assistant.R
 import com.lumi.assistant.model.Weather
 import com.lumi.assistant.model.WeatherState
 import com.lumi.assistant.utils.WeatherIconUtils
@@ -116,29 +117,21 @@ private fun WeatherContent(
     val context = LocalContext.current
     val iconResourceName = weather.getIconResourceName()
     val iconResourceId = WeatherIconUtils.getWeatherIconResource(context, iconResourceName)
+    // 查不到对应图标时用内置多云图标兜底。
+    // 原先回退到 Emoji，但 Android 6 自带字体缺这些字形，会显示成豆腐块。
+    val drawableId = if (iconResourceId != 0) iconResourceId else R.drawable.weather_cloudy
 
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 天气图标（优先使用 Vector Drawable，失败时使用 Emoji）
-        if (iconResourceId != 0) {
-            Icon(
-                painter = painterResource(id = iconResourceId),
-                contentDescription = weather.description,
-                modifier = Modifier.size(iconSize.dp),
-                tint = textColor
-            )
-        } else {
-            // 回退到 Emoji
-            Text(
-                text = weather.getWeatherEmoji(),
-                fontSize = iconSize.sp,
-                modifier = Modifier.size(iconSize.dp),
-                color = textColor
-            )
-        }
+        Icon(
+            painter = painterResource(id = drawableId),
+            contentDescription = weather.description,
+            modifier = Modifier.size(iconSize.dp),
+            tint = textColor
+        )
 
         // 温度和天气描述
         Column(
@@ -181,23 +174,14 @@ fun CompactWeatherDisplay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 天气图标（优先使用 Vector Drawable，失败时使用 Emoji）
-                if (iconResourceId != 0) {
-                    Icon(
-                        painter = painterResource(id = iconResourceId),
-                        contentDescription = weather.description,
-                        modifier = Modifier.size(32.dp),
-                        tint = textColor
-                    )
-                } else {
-                    // 回退到 Emoji
-                    Text(
-                        text = weather.getWeatherEmoji(),
-                        fontSize = 32.sp,
-                        modifier = Modifier.size(32.dp),
-                        color = textColor
-                    )
-                }
+                Icon(
+                    painter = painterResource(
+                        id = if (iconResourceId != 0) iconResourceId else R.drawable.weather_cloudy
+                    ),
+                    contentDescription = weather.description,
+                    modifier = Modifier.size(32.dp),
+                    tint = textColor
+                )
 
                 Text(
                     text = weather.temperature,

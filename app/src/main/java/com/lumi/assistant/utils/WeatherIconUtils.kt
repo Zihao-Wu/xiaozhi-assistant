@@ -12,18 +12,15 @@ object WeatherIconUtils {
      * 如果找不到对应的资源，返回默认图标
      */
     fun getWeatherIconResource(context: Context, resourceName: String): Int {
+        // 用应用实际包名解析：debug 变体或改包名后硬编码包名会查不到资源，
+        // 之前就是这样退化成 Emoji，而 Android 6 的字体缺少对应字形，最终显示豆腐块。
         val resourceId = context.resources.getIdentifier(
             resourceName,
             "drawable",
-            "com.lumi.assistant"
+            context.packageName
         )
 
-        return if (resourceId != 0) {
-            resourceId
-        } else {
-            // 如果找不到对应的图标，返回0表示使用默认的雾图标
-            0
-        }
+        return if (resourceId != 0) resourceId else 0
     }
 
     /**
