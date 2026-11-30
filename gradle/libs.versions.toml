@@ -19,6 +19,8 @@ gson = "2.10.1"
 coil = "2.5.0"
 playServicesLocation = "21.0.1"
 coroutinesPlayServices = "1.7.3"
+openwakeword = "0.1.5"
+onnxruntime = "1.18.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -62,6 +64,10 @@ play-services-location = { group = "com.google.android.gms", name = "play-servic
 
 # Kotlin Coroutines Play Services
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
+
+# Wake Word (openwakeword-android-kt)
+openwakeword = { group = "xyz.rementia", name = "openwakeword", version.ref = "openwakeword" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

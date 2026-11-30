@@ -2,11 +2,17 @@ package com.lumi.assistant.standby
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -71,5 +77,52 @@ fun StandbyContainer(
             wakeupKeyword = wakeupKeyword,
             onNavigateToSettings = onNavigateToSettings
         )
+
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 未绑定时显示 6 位验证码浮层
+        val act = state.activation
+        if (!act.isActivated && !act.code.isNullOrEmpty() && state.currentState == AssistantState.IDLE) {
+            Card(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = Color(0xFF1E1E2E).copy(alpha = 0.92f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "请在小智控制台绑定设备",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "xiaozhi.me/console/agents",
+                        color = Color(0xFF9E9E9E),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = act.code.chunked(1).joinToString(" "),
+                        color = Color(0xFF4FC3F7),
+                        fontSize = 34.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = act.message ?: "输入验证码后自动连接",
+                        color = Color(0xFFB0B0B0),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        // $XBH_AI_PATCH_END official-xiaozhi-ota
     }
 }

@@ -47,12 +47,15 @@ fun LumiNavGraph(
             SettingsScreen(
                 settings = settings,
                 healthCheck = state.healthCheck,
+                // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 绑定状态 + 去掉服务器地址回调
+                activation = state.activation,
+                onRetryActivation = viewModel::retryActivation,
+                // $XBH_AI_PATCH_END official-xiaozhi-ota
                 onNavigateBack = {
                     navController.popBackStack()
                 },
                 onUpdateVadSilenceThreshold = settingsViewModel::updateVadSilenceThreshold,
                 onUpdateVadVolumeThreshold = settingsViewModel::updateVadVolumeThreshold,
-                onUpdateServerUrl = settingsViewModel::updateServerUrl,
                 onUpdateWakeupKeyword = settingsViewModel::updateWakeupKeyword,
                 onUpdateWeatherEnabled = settingsViewModel::updateWeatherEnabled,
                 onUpdateWeatherApiKey = settingsViewModel::updateWeatherApiKey,

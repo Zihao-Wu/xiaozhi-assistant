@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.lumi.assistant.config.AppSettings
 import com.lumi.assistant.network.HealthCheckResult
+import com.lumi.assistant.network.ActivationState
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -24,10 +25,13 @@ import java.util.*
 fun SettingsScreen(
     settings: AppSettings,
     healthCheck: HealthCheckResult,
+    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 去掉服务器地址参数，增加绑定状态
+    activation: ActivationState,
+    onRetryActivation: () -> Unit,
+    // $XBH_AI_PATCH_END official-xiaozhi-ota
     onNavigateBack: () -> Unit,
     onUpdateVadSilenceThreshold: (Long) -> Unit,
     onUpdateVadVolumeThreshold: (Int) -> Unit,
-    onUpdateServerUrl: (String) -> Unit,
     onUpdateWakeupKeyword: (String) -> Unit,
     onUpdateWeatherEnabled: (Boolean) -> Unit,
     onUpdateWeatherApiKey: (String) -> Unit,
@@ -87,29 +91,12 @@ fun SettingsScreen(
                 )
             }
 
-            // 服务器配置部分
-            SettingsSection(title = "服务器配置") {
-                var serverUrl by remember(settings.server.wsUrl) {
-                    mutableStateOf(settings.server.wsUrl)
-                }
-
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("WebSocket 地址") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                if (serverUrl != settings.server.wsUrl) {
-                    Button(
-                        onClick = { onUpdateServerUrl(serverUrl) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("保存服务器地址")
-                    }
-                }
-            }
+            // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方设备绑定状态（替代服务器地址输入）
+            ActivationSection(
+                activation = activation,
+                onRetryActivation = onRetryActivation
+            )
+            // $XBH_AI_PATCH_END official-xiaozhi-ota
 
             // 唤醒词配置部分
             SettingsSection(title = "唤醒词配置") {
@@ -232,6 +219,92 @@ fun SettingsScreen(
         }
     }
 }
+
+// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 设备绑定状态展示组件
+/**
+ * 官方小智设备绑定状态
+ * - 已绑定：显示绿色状态
+ * - 未绑定：显示 6 位验证码，引导用户去 xiaozhi.me 控制台绑定
+ */
+@Composable
+private fun ActivationSection(
+    activation: ActivationState,
+    onRetryActivation: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (activation.isActivated) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "设备绑定（小智官方）",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            if (activation.isActivated) {
+                Text(
+                    text = "✓ 设备已绑定，可正常使用语音对话",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            } else {
+                Text(
+                    text = activation.message ?: "设备尚未绑定",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+
+                if (!activation.code.isNullOrEmpty()) {
+                    Text(
+                        text = "请在 xiaozhi.me 控制台输入以下验证码绑定设备：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    // 6 位验证码大字展示
+                    Text(
+                        text = activation.code.chunked(1).joinToString(" "),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                    Text(
+                        text = "绑定后无需操作，应用会自动检测并连接",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+
+                if (activation.error != null) {
+                    Text(
+                        text = "⚠ ${activation.error}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Button(
+                    onClick = onRetryActivation,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (activation.code != null) "刷新验证码" else "重新获取验证码")
+                }
+            }
+        }
+    }
+}
+// $XBH_AI_PATCH_END official-xiaozhi-ota
 
 /**
  * 设置区块组件

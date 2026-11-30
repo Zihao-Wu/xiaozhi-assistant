@@ -115,8 +115,10 @@ dependencies {
     // Opus Codec for audio decoding - JNI wrapper (local AAR)
     implementation(files("libs/opus.aar"))
 
-    // iFlytek AIKit for voice wakeup - local AAR
-    implementation(files("libs/AIKit.aar"))
+    // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 替换讯飞 AIKit 为 openwakeword (ONNX 本地唤醒)
+    implementation(libs.openwakeword)
+    implementation(libs.onnxruntime.android)
+    // $XBH_AI_PATCH_END wake-engine-openwakeword
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

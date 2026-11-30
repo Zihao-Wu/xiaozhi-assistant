@@ -14,6 +14,9 @@ import com.lumi.assistant.model.Message
 import com.lumi.assistant.network.WebSocketManager
 import com.lumi.assistant.network.NetworkHealthChecker
 import com.lumi.assistant.network.HealthCheckResult
+import com.lumi.assistant.network.OtaManager
+import com.lumi.assistant.network.OtaResult
+import com.lumi.assistant.network.ActivationState
 import com.lumi.assistant.repository.SettingsRepository
 import com.lumi.assistant.wakeup.WakeupConfig
 import com.lumi.assistant.wakeup.WakeupListener
@@ -53,7 +56,10 @@ data class VoiceAssistantState(
     val wakeupStatus: String = "未初始化",
     val waveformBars: List<Float> = List(12) { 0f },
     val currentState: AssistantState = AssistantState.IDLE,
-    val healthCheck: HealthCheckResult = HealthCheckResult()  // 健康检测结果
+    val healthCheck: HealthCheckResult = HealthCheckResult(),  // 健康检测结果
+    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方绑定状态
+    val activation: ActivationState = ActivationState()
+    // $XBH_AI_PATCH_END official-xiaozhi-ota
 )
 
 @HiltViewModel
@@ -63,7 +69,8 @@ class VoiceAssistantViewModel @Inject constructor(
     private val webSocketManager: WebSocketManager,
     private val audioPlayer: AudioPlayer,
     private val wakeupManager: WakeupManager,
-    private val networkHealthChecker: NetworkHealthChecker  // 注入健康检测器
+    private val networkHealthChecker: NetworkHealthChecker,  // 注入健康检测器
+    private val otaManager: OtaManager                        // $XBH_AI_PATCH official-xiaozhi-ota: 官方 OTA 激活
 ) : ViewModel() {
     private val _state = MutableStateFlow(VoiceAssistantState())
     val state: StateFlow<VoiceAssistantState> = _state.asStateFlow()
@@ -89,6 +96,11 @@ class VoiceAssistantViewModel @Inject constructor(
     // 波形数据
     private val volumeHistory = mutableListOf<Float>()
 
+    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: OTA 激活轮询任务
+    private var activationJob: kotlinx.coroutines.Job? = null
+    private val activationRunnable = Runnable { pollActivationOnce() }
+    // $XBH_AI_PATCH_END official-xiaozhi-ota
+
     init {
         setupWebSocketCallbacks()
         setupAudioRecorder()
@@ -107,33 +119,23 @@ class VoiceAssistantViewModel @Inject constructor(
                 // 更新 WebSocket URL
                 _state.update { it.copy(wsUrl = settings.server.wsUrl) }
 
-                // 首次加载配置后执行健康检测
+                // 首次加载配置后执行健康检测 + 启动官方 OTA 激活流程
                 if (isFirstLoad) {
                     isFirstLoad = false
                     Log.i(TAG, "🏥 配置加载完成，执行健康检测...")
                     performHealthCheck()
+                    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 网络就绪后再启动 OTA
+                    Log.i(TAG, "🔑 网络就绪检测后启动官方 OTA 绑定流程...")
+                    startOtaActivationFlow()
+                    // $XBH_AI_PATCH_END official-xiaozhi-ota
                 }
 
-                // 如果服务器地址变化，断开旧连接并重连新地址
+                // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota
+                // 服务器地址由 OTA 下发，不再依赖设置页字段；此处仅保留日志
                 if (settings.server.wsUrl != previousWsUrl && previousWsUrl.isNotEmpty()) {
-                    Log.i(TAG, "🔄 服务器地址已变化: '$previousWsUrl' -> '${settings.server.wsUrl}'")
-
-                    // 重新执行健康检测
-                    performHealthCheck()
-
-                    mainHandler.post {
-                        // 断开旧连接
-                        if (_state.value.isConnected) {
-                            Log.i(TAG, "断开旧服务器连接...")
-                            webSocketManager.disconnect()
-                        }
-                        // 延迟500ms后重连新地址
-                        mainHandler.postDelayed({
-                            Log.i(TAG, "连接新服务器: ${settings.server.wsUrl}")
-                            connect()
-                        }, 500)
-                    }
+                    Log.i(TAG, "ℹ️ 旧服务器配置字段已忽略（官方地址由 OTA 下发）")
                 }
+                // $XBH_AI_PATCH_END official-xiaozhi-ota
 
                 // 如果唤醒词变化，更新唤醒管理器
                 if (settings.wakeup.keyword != previousKeyword) {
@@ -154,13 +156,9 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        // 延迟自动连接WebSocket (等待唤醒SDK初始化和配置加载)
-        mainHandler.postDelayed({
-            if (!_state.value.isConnected) {
-                Log.i(TAG, "Auto-connecting to WebSocket...")
-                connect()
-            }
-        }, 3000) // 3秒后自动连接
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota
+        // 不再无条件自动连接：连接由 OTA 绑定成功后触发（见 startOtaActivationFlow）
+        // $XBH_AI_PATCH_END official-xiaozhi-ota
     }
 
     private fun setupWebSocketCallbacks() {
@@ -287,6 +285,15 @@ class VoiceAssistantViewModel @Inject constructor(
         } else {
             val silenceDuration = System.currentTimeMillis() - lastSoundTime
             Log.d(TAG, "🔇 VAD检测: 音量=$volume (阈值=${currentSettings.vad.volumeThreshold}) -> 已静音${silenceDuration}ms")
+            // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 新引擎不再回调 onAudioData，此处补上静音停止，避免录音永不结束
+            if (silenceDuration > currentSettings.vad.silenceThreshold && !isSilent) {
+                isSilent = true
+                Log.i(TAG, "VAD: 检测到${silenceDuration}ms静音，停止录音（阈值=${currentSettings.vad.silenceThreshold}ms）")
+                mainHandler.post {
+                    stopRecordingAfterVad()
+                }
+            }
+            // $XBH_AI_PATCH_END wake-engine-openwakeword
         }
 
         // 将音量归一化到 0-1 范围，使用更灵敏的缩放
@@ -323,12 +330,153 @@ class VoiceAssistantViewModel @Inject constructor(
     }
 
     fun connect() {
-        val url = _state.value.wsUrl
-        Log.d(TAG, "Connecting to: $url")
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 优先使用 OTA 下发的地址
+        val url = otaManager.wsUrl.takeIf { it.isNotEmpty() } ?: _state.value.wsUrl
+        Log.d(TAG, "Connecting to: $url (OTA bound=${otaManager.isBound})")
         if (url.isNotEmpty()) {
             webSocketManager.connect(url)
+        } else {
+            Log.w(TAG, "无可用 WebSocket 地址，请先完成 OTA 绑定")
+        }
+        // $XBH_AI_PATCH_END official-xiaozhi-ota
+    }
+
+    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方 OTA 激活状态机
+
+    /**
+     * 启动 OTA 激活流程：
+     *  1. 已绑定（本地有 token）→ 直接连接
+     *  2. 未绑定 → 请求 OTA 拿验证码，展示并开始轮询
+     */
+    private fun startOtaActivationFlow() {
+        activationJob?.cancel()
+        activationJob = viewModelScope.launch {
+            _state.update { it.copy(activation = ActivationState(isLoading = true)) }
+
+            // 1. 等待网络就绪：用健康检测确认互联网可达
+            val health = networkHealthChecker.performHealthCheck()
+            _state.update { it.copy(healthCheck = health) }
+            if (!health.internetConnected) {
+                Log.w(TAG, "⏳ 网络未就绪，5 秒后重试 OTA 激活")
+                _state.update {
+                    it.copy(activation = ActivationState(error = "等待网络连接..."))
+                }
+                mainHandler.postDelayed({ startOtaActivationFlow() }, 5000)
+                return@launch
+            }
+            Log.i(TAG, "✅ 网络就绪，开始 OTA 激活")
+
+            // 2. 先检查本地是否已有绑定
+            if (otaManager.isBound) {
+                Log.i(TAG, "🔑 本地已有绑定，直接连接: ${otaManager.wsUrl}")
+                _state.update {
+                    it.copy(
+                        activation = ActivationState(isActivated = true),
+                        wsUrl = otaManager.wsUrl
+                    )
+                }
+                mainHandler.postDelayed({ connect() }, 300)
+                return@launch
+            }
+
+            // 请求 OTA check version
+            when (val result = otaManager.checkVersion()) {
+                is OtaResult.Bound -> {
+                    Log.i(TAG, "✅ OTA 检测：设备已绑定")
+                    _state.update {
+                        it.copy(
+                            activation = ActivationState(isActivated = true),
+                            wsUrl = result.config.url ?: otaManager.wsUrl
+                        )
+                    }
+                    mainHandler.postDelayed({ connect() }, 300)
+                }
+
+                is OtaResult.NeedActivation -> {
+                    val act = result.activation
+                    Log.i(TAG, "🔑 设备未绑定，验证码=${act.code}")
+                    _state.update {
+                        it.copy(
+                            activation = ActivationState(
+                                isActivated = false,
+                                code = act.code,
+                                message = act.message
+                            )
+                        )
+                    }
+                    // 开始轮询绑定状态
+                    startActivationPolling()
+                }
+
+                is OtaResult.ServerReady -> {
+                    // 服务端在线但未识别设备 → 仍尝试拿验证码
+                    Log.w(TAG, "OTA 未识别设备，重试一次换取验证码")
+                    _state.update {
+                        it.copy(activation = ActivationState(error = "等待服务端下发验证码，正在重试..."))
+                    }
+                    mainHandler.postDelayed({ startOtaActivationFlow() }, 3000)
+                }
+
+                is OtaResult.Failed -> {
+                    Log.e(TAG, "OTA 检测失败: ${result.error}")
+                    _state.update {
+                        it.copy(activation = ActivationState(error = result.error))
+                    }
+                }
+            }
         }
     }
+
+    /** 轮询 /activate：200=绑定成功，202=等待 */
+    private fun startActivationPolling() {
+        mainHandler.removeCallbacks(activationRunnable)
+        mainHandler.postDelayed(activationRunnable, 3000)
+    }
+
+    private fun pollActivationOnce() {
+        viewModelScope.launch {
+            when (val result = otaManager.activate()) {
+                is OtaManager.ActivationCheckResult.Bound -> {
+                    Log.i(TAG, "✅ 设备绑定成功，重新请求 OTA 获取 websocket 配置")
+                    when (val otaResult = otaManager.checkVersion()) {
+                        is OtaResult.Bound -> {
+                            _state.update {
+                                it.copy(
+                                    activation = ActivationState(isActivated = true),
+                                    wsUrl = otaResult.config.url ?: otaManager.wsUrl
+                                )
+                            }
+                            mainHandler.postDelayed({ connect() }, 300)
+                        }
+                        else -> {
+                            // 绑定成功但 OTA 暂未下发配置，下次轮询再试
+                            startActivationPolling()
+                        }
+                    }
+                }
+
+                is OtaManager.ActivationCheckResult.Waiting -> {
+                    Log.d(TAG, "⏳ 等待用户在控制台绑定设备...")
+                    startActivationPolling()
+                }
+
+                is OtaManager.ActivationCheckResult.Error -> {
+                    Log.w(TAG, "激活轮询异常: ${result.message}，稍后重试")
+                    _state.update { it.copy(activation = it.activation.copy(error = result.message)) }
+                    startActivationPolling()
+                }
+            }
+        }
+    }
+
+    /** 手动重新触发激活（设置页"重新绑定"按钮） */
+    fun retryActivation() {
+        otaManager.clearBinding()
+        mainHandler.removeCallbacks(activationRunnable)
+        startOtaActivationFlow()
+    }
+
+    // $XBH_AI_PATCH_END official-xiaozhi-ota
 
     fun disconnect() {
         stopRecording()
@@ -723,7 +871,9 @@ class VoiceAssistantViewModel @Inject constructor(
     fun performHealthCheck() {
         viewModelScope.launch {
             Log.i(TAG, "🏥 开始执行健康检测...")
-            val result = networkHealthChecker.performHealthCheck(currentSettings.server.wsUrl)
+            // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 固定检测官方服务器
+            val result = networkHealthChecker.performHealthCheck()
+            // $XBH_AI_PATCH_END official-xiaozhi-ota
 
             // 更新状态
             _state.update { it.copy(healthCheck = result) }
@@ -740,6 +890,10 @@ class VoiceAssistantViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 取消激活轮询与任务
+        activationJob?.cancel()
+        mainHandler.removeCallbacks(activationRunnable)
+        // $XBH_AI_PATCH_END official-xiaozhi-ota
         disconnect()
         wakeupManager.release()
         toneGenerator?.release()

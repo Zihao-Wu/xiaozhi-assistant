@@ -6,20 +6,23 @@ import android.util.Log
 import okhttp3.*
 import okio.ByteString
 import org.json.JSONObject
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "WebSocketManager"
 
-class WebSocketManager {
+// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 接入官方 OTA 设备标识与 token
+class WebSocketManager(
+    private val otaManager: OtaManager
+) {
     private var webSocket: WebSocket? = null
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
     private var sessionId: String? = null
-    private val deviceId = UUID.randomUUID().toString().replace("-", "").take(12)
-    private val deviceMac = generateMac()
+    // 设备标识改为 OTA 持久化值，保证重启后仍是同一设备
+    private val deviceId get() = otaManager.deviceId
+    private val clientId get() = otaManager.clientId
 
     // 自动重连相关
     private var currentWsUrl: String? = null
@@ -53,12 +56,26 @@ class WebSocketManager {
 
     private fun doConnect() {
         val wsUrl = currentWsUrl ?: return
-        val fullUrl = "$wsUrl?device-id=$deviceId"
-        Log.d(TAG, "Connecting to: $fullUrl (attempt ${reconnectAttempts + 1})")
+        // 官方协议：直接使用 OTA 下发的完整 url，不再拼 ?device-id=
+        // 认证走 HTTP 头：Authorization: Bearer <token>
+        Log.d(TAG, "Connecting to: $wsUrl (attempt ${reconnectAttempts + 1})")
 
-        val request = Request.Builder()
-            .url(fullUrl)
-            .build()
+        val requestBuilder = Request.Builder()
+            .url(wsUrl)
+            .addHeader("Device-Id", deviceId)
+            .addHeader("Client-Id", clientId)
+            .addHeader("Protocol-Version", otaManager.wsVersion.toString())
+
+        val token = otaManager.token
+        if (token.isNotEmpty()) {
+            val authValue = if (token.contains(" ")) token else "Bearer $token"
+            requestBuilder.addHeader("Authorization", authValue)
+            Log.d(TAG, "已附带 Authorization 头: ${authValue.take(12)}...")
+        } else {
+            Log.w(TAG, "token 为空，连接可能被服务端拒绝")
+        }
+
+        val request = requestBuilder.build()
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -141,13 +158,20 @@ class WebSocketManager {
     fun isConnected(): Boolean = webSocket != null
 
     private fun sendHelloMessage() {
+        // 官方固件 GetHelloMessage() 格式：type/version/transport/audio_params
+        val audioParams = JSONObject().apply {
+            put("format", "opus")
+            put("sample_rate", 16000)
+            put("channels", 1)
+            put("frame_duration", 60)
+        }
         val hello = JSONObject().apply {
             put("type", "hello")
-            put("device_id", deviceId)
-            put("device_name", "Lumi Assistant")
-            put("device_mac", deviceMac)
-            put("token", "")
+            put("version", otaManager.wsVersion)
+            put("transport", "websocket")
+            put("audio_params", audioParams)
         }
+        Log.d(TAG, "发送 hello: $hello")
         webSocket?.send(hello.toString())
     }
 
@@ -236,11 +260,5 @@ class WebSocketManager {
     private fun extractEmoji(text: String): String {
         val emojiPattern = Regex("[\\p{So}\\p{Cn}]")
         return emojiPattern.find(text)?.value ?: ""
-    }
-
-    private fun generateMac(): String {
-        return (1..6).map {
-            String.format("%02X", (0..255).random())
-        }.joinToString(":")
     }
 }

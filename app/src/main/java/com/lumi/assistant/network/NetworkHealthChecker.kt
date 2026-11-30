@@ -10,6 +10,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "NetworkHealthChecker"
+// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方服务器域名
+private const val OFFICIAL_SERVER_HOST = "api.tenclass.net"
+// $XBH_AI_PATCH_END official-xiaozhi-ota
 
 /**
  * 健康检测结果
@@ -28,35 +31,34 @@ data class HealthCheckResult(
  *
  * 功能：
  * 1. 检测互联网连接（ping 114.114.114.114）
- * 2. 检测语音助手服务器可达性
+ * 2. 检测官方小智语音助手服务器可达性（api.tenclass.net:443）
  */
 @Singleton
 class NetworkHealthChecker @Inject constructor() {
 
     /**
      * 执行完整的健康检测
-     * @param serverWsUrl WebSocket 服务器地址（如 ws://192.168.100.100:8000/xiaozhi/v1/）
+     *
+     * $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方服务器检测
+     * 固定检测官方小智 OTA / WebSocket 服务器（api.tenclass.net:443）。
+     * @param serverWsUrl 兼容旧签名；为空或非法时回退到官方域名
      */
-    suspend fun performHealthCheck(serverWsUrl: String): HealthCheckResult = withContext(Dispatchers.IO) {
+    suspend fun performHealthCheck(serverWsUrl: String = ""): HealthCheckResult = withContext(Dispatchers.IO) {
         Log.i(TAG, "🏥 开始健康检测...")
-        Log.i(TAG, "📋 服务器配置: $serverWsUrl")
 
-        // 1. 检测互联网连接（尝试连接百度 DNS）
+        // 1. 检测互联网连接（尝试连接公共 DNS）
         val internetCheck = checkTcpConnection("114.114.114.114", 53)
         Log.i(TAG, "🌐 互联网检测: ${if (internetCheck.success) "成功 (${internetCheck.latency}ms)" else "失败 - ${internetCheck.error}"}")
 
-        // 2. 检测服务器可达性
-        val serverHost = extractHost(serverWsUrl)
-        val serverPort = extractPort(serverWsUrl)
+        // 2. 检测官方小智语音助手服务器可达性（OTA 与 WebSocket 同域名 api.tenclass.net:443）
+        val serverHost = extractHost(serverWsUrl).takeUnless { it.isNullOrEmpty() }
+            ?: OFFICIAL_SERVER_HOST
+        val serverPort = extractPort(serverWsUrl) ?: 443
 
         Log.i(TAG, "🔍 解析服务器: host=$serverHost, port=$serverPort")
 
-        val serverCheck = if (serverHost != null && serverPort != null) {
-            checkTcpConnection(serverHost, serverPort)
-        } else {
-            PingResult(success = false, latency = -1, error = "无效的服务器地址: $serverWsUrl")
-        }
-        Log.i(TAG, "🖥️ 服务器检测($serverHost:$serverPort): ${if (serverCheck.success) "成功 (${serverCheck.latency}ms)" else "失败 - ${serverCheck.error}"}")
+        val serverCheck = checkTcpConnection(serverHost, serverPort)
+        Log.i(TAG, "🖥️ 官方服务器检测($serverHost:$serverPort): ${if (serverCheck.success) "成功 (${serverCheck.latency}ms)" else "失败 - ${serverCheck.error}"}")
 
         // 3. 返回检测结果
         HealthCheckResult(

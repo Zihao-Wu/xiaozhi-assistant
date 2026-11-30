@@ -2,6 +2,7 @@ package com.lumi.assistant.di
 
 import android.content.Context
 import com.lumi.assistant.audio.AudioPlayer
+import com.lumi.assistant.network.OtaManager
 import com.lumi.assistant.network.WebSocketManager
 import com.lumi.assistant.repository.SettingsRepository
 import com.lumi.assistant.repository.WeatherRepository
@@ -30,12 +31,23 @@ object AppModule {
     }
 
     /**
-     * 提供 WebSocketManager 单例
+     * 提供 OtaManager 单例（官方 OTA 激活）
      */
     @Provides
     @Singleton
-    fun provideWebSocketManager(): WebSocketManager {
-        return WebSocketManager()
+    fun provideOtaManager(
+        @ApplicationContext context: Context
+    ): OtaManager {
+        return OtaManager(context)
+    }
+
+    /**
+     * 提供 WebSocketManager 单例（依赖 OtaManager 获取设备标识与 token）
+     */
+    @Provides
+    @Singleton
+    fun provideWebSocketManager(otaManager: OtaManager): WebSocketManager {
+        return WebSocketManager(otaManager)
     }
 
     /**
