@@ -78,8 +78,22 @@ class OtaManager @Inject constructor(
     val token: String get() = prefs.getString(KEY_TOKEN, "") ?: ""
     val wsUrl: String get() = prefs.getString(KEY_WS_URL, "") ?: ""
     val wsVersion: Int get() = prefs.getInt(KEY_WS_VERSION, 1)
-    val isBound: Boolean get() = token.isNotEmpty() && wsUrl.isNotEmpty()
+
+    /**
+     * 是否已绑定。
+     *
+     * 注意：设备未绑定时官方 OTA 依然会下发 websocket 段，但 token 固定是占位符
+     * `test-token`。仅判断「非空」会把未绑定设备误判为已绑定，从而永远拿不到验证码，
+     * 因此必须把占位符排除掉。
+     */
+    val isBound: Boolean get() = !isPlaceholderToken(token) && wsUrl.isNotEmpty()
     val cachedCode: String? get() = prefs.getString(KEY_ACTIVATION_CODE, null)
+
+    /** 占位 token（未绑定时服务端下发的假凭据），不能当作真实绑定使用 */
+    private fun isPlaceholderToken(value: String?): Boolean {
+        val v = value?.trim().orEmpty()
+        return v.isEmpty() || v.equals("test-token", ignoreCase = true) || v.startsWith("test-", ignoreCase = true)
+    }
 
     /** 展示用 User-Agent，固件里是 SystemInfo::GetUserAgent() */
     private val userAgent: String
@@ -127,23 +141,38 @@ class OtaManager @Inject constructor(
                     return@withContext OtaResult.Failed("OTA 响应解析失败: ${e.message}")
                 }
 
-                // 优先：已下发 websocket 配置（含 token）→ 已绑定
-                if (ota.websocket != null && !ota.websocket.token.isNullOrEmpty()) {
-                    Log.i(TAG, "OTA 下发 websocket 配置，设备已绑定")
-                    saveBoundConfig(ota.websocket)
-                    return@withContext OtaResult.Bound(ota.websocket)
+                // 顺序很重要：未绑定时服务端会「同时」下发 activation 验证码和 websocket 占位配置
+                // （token 固定为 test-token），因此必须先看 activation.code，否则永远命中"已绑定"。
+                val activation = ota.activation
+                val activationCode = activation?.code
+                if (activation != null && !activationCode.isNullOrEmpty()) {
+                    Log.i(
+                        TAG,
+                        "设备未绑定，验证码=$activationCode, message=${activation.message}, " +
+                            "challenge=${activation.challenge?.take(8)}..."
+                    )
+                    prefs.edit()
+                        .putString(KEY_ACTIVATION_CODE, activationCode)
+                        // 清掉可能残留的占位 token，保留 ws 地址供激活后直接复用
+                        .putString(KEY_TOKEN, null)
+                        .apply()
+                    return@withContext OtaResult.NeedActivation(activation)
                 }
 
-                // 其次：下发 activation.code → 需要用户去控制台绑定
-                if (ota.activation != null && !ota.activation.code.isNullOrEmpty()) {
-                    val act = ota.activation
-                    Log.i(TAG, "收到激活码: ${act.code}, message=${act.message}, challenge=${act.challenge?.take(8)}...")
-                    prefs.edit().putString(KEY_ACTIVATION_CODE, act.code).apply()
-                    return@withContext OtaResult.NeedActivation(act)
+                // 其次：下发真实 websocket 配置（token 非占位）→ 已绑定
+                val ws = ota.websocket
+                if (ws != null && !isPlaceholderToken(ws.token)) {
+                    Log.i(TAG, "OTA 下发真实 websocket 配置，设备已绑定")
+                    saveBoundConfig(ws)
+                    return@withContext OtaResult.Bound(ws)
+                }
+
+                if (ws != null) {
+                    Log.w(TAG, "OTA 仅返回占位 token(${ws.token})，判定为未绑定")
                 }
 
                 // 只有 status/message（请求未被识别为设备）→ 服务端就绪但无设备信息
-                Log.w(TAG, "OTA 未返回 websocket 或 activation 字段: $responseBody")
+                Log.w(TAG, "OTA 未返回 activation 验证码或有效 websocket 配置: $responseBody")
                 return@withContext OtaResult.ServerReady(ota.message)
             }
         } catch (e: Exception) {
@@ -170,9 +199,16 @@ class OtaManager @Inject constructor(
 
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
-                Log.d(TAG, "activate 轮询: HTTP ${response.code}, body=${body.take(100)}")
+                Log.d(TAG, "activate 轮询: HTTP ${response.code}, body=${body.take(200)}")
                 when (response.code) {
-                    200 -> ActivationCheckResult.Bound
+                    200 -> {
+                        // 绑定成功的响应里通常已带真实 token，顺手落盘，省掉一次 OTA 往返
+                        runCatching { gson.fromJson(body, OtaResponse::class.java) }
+                            .getOrNull()
+                            ?.websocket
+                            ?.let { ws -> if (!isPlaceholderToken(ws.token)) saveBoundConfig(ws) }
+                        ActivationCheckResult.Bound
+                    }
                     202 -> ActivationCheckResult.Waiting
                     else -> ActivationCheckResult.Error("激活失败: HTTP ${response.code}")
                 }
@@ -183,17 +219,21 @@ class OtaManager @Inject constructor(
         }
     }
 
-    /** 保存绑定配置 */
+    /** 保存绑定配置（仅接受真实 token，占位符会被拒绝） */
     fun saveBoundConfig(config: OtaWebsocketConfig) {
         val url = config.url ?: return
-        val token = config.token ?: return
+        val token = config.token
+        if (url.isEmpty() || isPlaceholderToken(token)) {
+            Log.w(TAG, "拒绝保存无效绑定配置: url=$url, token=${token?.take(12)}")
+            return
+        }
         prefs.edit()
             .putString(KEY_TOKEN, token)
             .putString(KEY_WS_URL, url)
             .putInt(KEY_WS_VERSION, config.version ?: 1)
             .putString(KEY_ACTIVATION_CODE, null)
             .apply()
-        Log.i(TAG, "已保存绑定: url=$url, version=${config.version}, token=${token.take(8)}...")
+        Log.i(TAG, "已保存绑定: url=$url, version=${config.version}, token=${token?.take(8)}...")
     }
 
     /** 清除绑定（重新激活） */

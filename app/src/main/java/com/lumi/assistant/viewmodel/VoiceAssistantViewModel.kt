@@ -175,6 +175,18 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
+        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: token 失效 → 清除绑定并重新取验证码
+        webSocketManager.onAuthRejected = {
+            Log.w(TAG, "⚠️ 服务端拒绝了当前 token，清除本地绑定并重新获取激活码")
+            mainHandler.post {
+                webSocketManager.disconnect()
+                otaManager.clearBinding()
+                _state.update { it.copy(isConnected = false, isSpeaking = false) }
+                startOtaActivationFlow()
+            }
+        }
+        // $XBH_AI_PATCH_END official-xiaozhi-ota
+
         webSocketManager.onBinaryMessage = { data ->
             mainHandler.post {
                 when (_state.value.currentState) {
@@ -394,13 +406,17 @@ class VoiceAssistantViewModel @Inject constructor(
 
                 is OtaResult.NeedActivation -> {
                     val act = result.activation
-                    Log.i(TAG, "🔑 设备未绑定，验证码=${act.code}")
+                    val code = act.code
+                    // 服务端 message 形如 "xiaozhi.me\n788362"，与验证码重复，
+                    // 这种就直接置空，交给界面用各自的默认引导文案
+                    val displayMessage = act.message?.takeIf { m -> code == null || !m.contains(code) }
+                    Log.i(TAG, "🔑 设备未绑定，验证码=$code")
                     _state.update {
                         it.copy(
                             activation = ActivationState(
                                 isActivated = false,
-                                code = act.code,
-                                message = act.message
+                                code = code,
+                                message = displayMessage
                             )
                         )
                     }
