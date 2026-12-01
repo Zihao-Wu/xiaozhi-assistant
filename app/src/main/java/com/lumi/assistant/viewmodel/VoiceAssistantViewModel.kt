@@ -97,6 +97,7 @@ class VoiceAssistantViewModel @Inject constructor(
     private var continuousTickRunnable: Runnable? = null   // 倒计时刷新，供界面显示剩余秒数
     private val CONTINUOUS_WAIT_MS = 20_000L
     private var continuousIgnoreUntil = 0L          // 尾音忽略窗口，避免 AI 回答尾音被当作用户开口
+    private var lastContinuousDiagAt = 0L           // 连续窗口特征诊断日志节流
     private val speechOnsetDetector = SpeechOnsetDetector()  // 人声起始判定：音量+过零率+持续时长
 
     // 播放看门狗：tts stop 可能在录音期间就到达（音频还在 audioBuffer 里没播），
@@ -400,6 +401,16 @@ class VoiceAssistantViewModel @Inject constructor(
             threshold = currentSettings.vad.volumeThreshold,
             nowMs = System.currentTimeMillis()
         )
+        // 诊断日志：每 500ms 打一行真实特征值，阈值调不准时靠它判断卡在哪一项
+        val now = System.currentTimeMillis()
+        if (now - lastContinuousDiagAt >= 500) {
+            lastContinuousDiagAt = now
+            Log.d(
+                TAG,
+                "🎚️ 连续窗口特征: 音量=$volume 过零率=%.3f 周期性=%.3f triggered=$triggered ${speechOnsetDetector.debugState()}"
+                    .format(zeroCrossRate, periodicity)
+            )
+        }
         if (triggered) {
             Log.i(
                 TAG,

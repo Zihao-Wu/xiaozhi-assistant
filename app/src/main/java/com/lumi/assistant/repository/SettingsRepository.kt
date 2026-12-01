@@ -43,7 +43,10 @@ class SettingsRepository(private val context: Context) {
         AppSettings(
             vad = VadSettings(
                 silenceThreshold = preferences[VAD_SILENCE_THRESHOLD] ?: 2000L,
-                volumeThreshold = preferences[VAD_VOLUME_THRESHOLD] ?: 900
+                // 900 是旧版本的默认值，在这台设备上过高（说话音量仅 400~1100），
+                // 会把整段话判成静音。读到旧默认值时直接迁移到 300，
+                // 避免用户必须清数据或手动改设置才能用。
+                volumeThreshold = normalizeVolumeThreshold(preferences[VAD_VOLUME_THRESHOLD])
             ),
             wakeup = WakeupSettings(
                 keyword = preferences[WAKEUP_KEYWORD] ?: "Hey Jarvis"
@@ -64,6 +67,21 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { preferences ->
             preferences[VAD_SILENCE_THRESHOLD] = silenceThreshold
             preferences[VAD_VOLUME_THRESHOLD] = volumeThreshold
+        }
+    }
+
+    /**
+     * 把历史遗留的过高阈值迁移到当前默认值。
+     *
+     * 旧默认 900 在这台设备上会导致"说话被判成静音"（正常说话平均幅度仅 400~1100），
+     * 用户没有理由手动选到 900 以上，因此读到该区间时按新默认处理，其余自定义值原样保留。
+     */
+    private fun normalizeVolumeThreshold(stored: Int?): Int {
+        val default = VadSettings().volumeThreshold
+        return when {
+            stored == null -> default
+            stored >= 900 -> default
+            else -> stored
         }
     }
 
