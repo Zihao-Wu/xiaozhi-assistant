@@ -2,7 +2,6 @@ package com.lumi.assistant.network
 
 import com.google.gson.annotations.SerializedName
 
-// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方小智 OTA 激活协议数据模型
 
 /**
  * OTA check version 响应（官方 xiaozhi-esp32 协议）
@@ -87,4 +86,3 @@ sealed class OtaResult {
     /** 请求失败 */
     data class Failed(val error: String) : OtaResult()
 }
-// $XBH_AI_PATCH_END official-xiaozhi-ota

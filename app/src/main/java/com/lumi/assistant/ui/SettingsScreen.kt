@@ -25,10 +25,8 @@ import java.util.*
 fun SettingsScreen(
     settings: AppSettings,
     healthCheck: HealthCheckResult,
-    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 去掉服务器地址参数，增加绑定状态
     activation: ActivationState,
     onRetryActivation: () -> Unit,
-    // $XBH_AI_PATCH_END official-xiaozhi-ota
     onOpenChat: () -> Unit,
     onNavigateBack: () -> Unit,
     onUpdateVadSilenceThreshold: (Long) -> Unit,
@@ -92,14 +90,11 @@ fun SettingsScreen(
                 )
             }
 
-            // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方设备绑定状态（替代服务器地址输入）
             ActivationSection(
                 activation = activation,
                 onRetryActivation = onRetryActivation
             )
-            // $XBH_AI_PATCH_END official-xiaozhi-ota
 
-            // $XBH_AI_PATCH_BEGIN chat-test-page: 对话测试入口
             SettingsSection(title = "对话测试") {
                 Text(
                     text = "用文本直接和小智对话，验证云端是否连通。不依赖唤醒和录音。",
@@ -112,7 +107,6 @@ fun SettingsScreen(
                     Text("打开对话测试")
                 }
             }
-            // $XBH_AI_PATCH_END chat-test-page
 
             // 唤醒词配置部分
             SettingsSection(title = "唤醒词配置") {
@@ -128,7 +122,6 @@ fun SettingsScreen(
                     singleLine = true
                 )
 
-                // $XBH_AI_PATCH_BEGIN wake-feedback: 说明本地唤醒词的真实约束
                 Text(
                     text = "唤醒词由内置 ONNX 模型决定，改文字不会改变识别内容。" +
                         "内置模型均为英文预训练模型，点击下方按钮切换；" +
@@ -148,7 +141,6 @@ fun SettingsScreen(
                         }
                     }
                 }
-                // $XBH_AI_PATCH_END wake-feedback
 
                 if (keyword != settings.wakeup.keyword) {
                     Button(
@@ -258,7 +250,6 @@ fun SettingsScreen(
     }
 }
 
-// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 设备绑定状态展示组件
 /**
  * 官方小智设备绑定状态
  * - 已绑定：显示绿色状态
@@ -342,7 +333,6 @@ private fun ActivationSection(
         }
     }
 }
-// $XBH_AI_PATCH_END official-xiaozhi-ota
 
 /**
  * 设置区块组件

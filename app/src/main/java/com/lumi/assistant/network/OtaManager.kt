@@ -17,7 +17,6 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
-// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方小智 OTA 激活管理器
 
 /**
  * 官方小智 OTA 激活管理器
@@ -266,4 +265,3 @@ class OtaManager @Inject constructor(
         data class Error(val message: String) : ActivationCheckResult()
     }
 }
-// $XBH_AI_PATCH_END official-xiaozhi-ota

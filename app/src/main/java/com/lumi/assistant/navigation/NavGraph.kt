@@ -50,10 +50,8 @@ fun LumiNavGraph(
             SettingsScreen(
                 settings = settings,
                 healthCheck = state.healthCheck,
-                // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 绑定状态 + 去掉服务器地址回调
                 activation = state.activation,
                 onRetryActivation = viewModel::retryActivation,
-                // $XBH_AI_PATCH_END official-xiaozhi-ota
                 onOpenChat = { navController.navigate(Routes.CHAT) },
                 onNavigateBack = {
                     navController.popBackStack()
@@ -68,7 +66,6 @@ fun LumiNavGraph(
             )
         }
 
-        // $XBH_AI_PATCH_BEGIN chat-test-page: 文本对话验证页
         composable(Routes.CHAT) {
             ChatScreen(
                 state = state,
@@ -78,6 +75,5 @@ fun LumiNavGraph(
                 onClear = viewModel::clearMessages
             )
         }
-        // $XBH_AI_PATCH_END chat-test-page
     }
 }

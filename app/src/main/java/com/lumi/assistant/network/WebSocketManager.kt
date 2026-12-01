@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "WebSocketManager"
 
-// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 接入官方 OTA 设备标识与 token
 class WebSocketManager(
     private val otaManager: OtaManager
 ) {

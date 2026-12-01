@@ -1,6 +1,5 @@
 package com.lumi.assistant.wakeup
 
-// $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒引擎由讯飞 AIKit 迁移至 openwakeword (ONNX)
 /**
  * 语音唤醒配置（openwakeword + onnxruntime-android）
  *
@@ -21,11 +20,12 @@ object WakeupConfig {
     /**
      * 唤醒置信度阈值。
      *
-     * openwakeword 官方推荐 0.5；本机实测合成语音峰值约 0.05-0.10，真人通常显著更高，
-     * 因此取 0.35 作为起步值，既保证可触发又不易被日常噪声误触。
-     * 可在设置页「唤醒灵敏度」中按实际环境调整。
+     * openwakeword 官方推荐 0.5；本机实测近场真人峰值约 0.72，但远距离/小声时
+     * 峰值会明显下降，0.35 容易漏触发。
+     * 由 0.35 -> 0.26，配合 REQUIRED_HITS=2 的双帧确认，误触风险仍可控；
+     * 若日常噪声环境下出现误唤醒，可在设置页「唤醒灵敏度」回调。
      */
-    const val WAKE_WORD_THRESHOLD = 0.35f
+    const val WAKE_WORD_THRESHOLD = 0.26f
 
     /** 唤醒触发后的冷却时间，防止重复触发 */
     const val DETECTION_COOLDOWN_MS = 2000L
@@ -76,4 +76,3 @@ object WakeupConfig {
         return WAKE_WORD_NAME
     }
 }
-// $XBH_AI_PATCH_END wake-engine-openwakeword

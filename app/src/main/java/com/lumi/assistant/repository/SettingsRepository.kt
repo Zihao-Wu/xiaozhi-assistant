@@ -10,7 +10,6 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lumi.assistant.config.AppSettings
-import com.lumi.assistant.config.ServerSettings
 import com.lumi.assistant.config.VadSettings
 import com.lumi.assistant.config.WakeupSettings
 import com.lumi.assistant.config.WeatherSettings
@@ -30,7 +29,6 @@ class SettingsRepository(private val context: Context) {
         // PreferencesKeys 定义
         private val VAD_SILENCE_THRESHOLD = longPreferencesKey("vad_silence_threshold")
         private val VAD_VOLUME_THRESHOLD = intPreferencesKey("vad_volume_threshold")
-        private val SERVER_WS_URL = stringPreferencesKey("server_ws_url")
         private val WAKEUP_KEYWORD = stringPreferencesKey("wakeup_keyword")
         private val WEATHER_ENABLED = booleanPreferencesKey("weather_enabled")
         private val WEATHER_CREDENTIALS_ID = stringPreferencesKey("weather_credentials_id")
@@ -46,9 +44,6 @@ class SettingsRepository(private val context: Context) {
             vad = VadSettings(
                 silenceThreshold = preferences[VAD_SILENCE_THRESHOLD] ?: 2000L,
                 volumeThreshold = preferences[VAD_VOLUME_THRESHOLD] ?: 900
-            ),
-            server = ServerSettings(
-                wsUrl = preferences[SERVER_WS_URL] ?: "ws://192.168.100.100:8000/xiaozhi/v1/"
             ),
             wakeup = WakeupSettings(
                 keyword = preferences[WAKEUP_KEYWORD] ?: "Hey Jarvis"
@@ -69,15 +64,6 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { preferences ->
             preferences[VAD_SILENCE_THRESHOLD] = silenceThreshold
             preferences[VAD_VOLUME_THRESHOLD] = volumeThreshold
-        }
-    }
-
-    /**
-     * 更新服务器地址
-     */
-    suspend fun updateServerUrl(url: String) {
-        context.dataStore.edit { preferences ->
-            preferences[SERVER_WS_URL] = url
         }
     }
 

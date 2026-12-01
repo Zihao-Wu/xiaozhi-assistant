@@ -5,14 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "NetworkHealthChecker"
-// $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方服务器域名
 private const val OFFICIAL_SERVER_HOST = "api.tenclass.net"
-// $XBH_AI_PATCH_END official-xiaozhi-ota
 
 /**
  * 健康检测结果
@@ -38,12 +35,9 @@ class NetworkHealthChecker @Inject constructor() {
 
     /**
      * 执行完整的健康检测
-     *
-     * $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方服务器检测
      * 固定检测官方小智 OTA / WebSocket 服务器（api.tenclass.net:443）。
-     * @param serverWsUrl 兼容旧签名；为空或非法时回退到官方域名
      */
-    suspend fun performHealthCheck(serverWsUrl: String = ""): HealthCheckResult = withContext(Dispatchers.IO) {
+    suspend fun performHealthCheck(): HealthCheckResult = withContext(Dispatchers.IO) {
         Log.i(TAG, "🏥 开始健康检测...")
 
         // 1. 检测互联网连接（尝试连接公共 DNS）
@@ -51,14 +45,8 @@ class NetworkHealthChecker @Inject constructor() {
         Log.i(TAG, "🌐 互联网检测: ${if (internetCheck.success) "成功 (${internetCheck.latency}ms)" else "失败 - ${internetCheck.error}"}")
 
         // 2. 检测官方小智语音助手服务器可达性（OTA 与 WebSocket 同域名 api.tenclass.net:443）
-        val serverHost = extractHost(serverWsUrl).takeUnless { it.isNullOrEmpty() }
-            ?: OFFICIAL_SERVER_HOST
-        val serverPort = extractPort(serverWsUrl) ?: 443
-
-        Log.i(TAG, "🔍 解析服务器: host=$serverHost, port=$serverPort")
-
-        val serverCheck = checkTcpConnection(serverHost, serverPort)
-        Log.i(TAG, "🖥️ 官方服务器检测($serverHost:$serverPort): ${if (serverCheck.success) "成功 (${serverCheck.latency}ms)" else "失败 - ${serverCheck.error}"}")
+        val serverCheck = checkTcpConnection(OFFICIAL_SERVER_HOST, 443)
+        Log.i(TAG, "🖥️ 官方服务器检测($OFFICIAL_SERVER_HOST:443): ${if (serverCheck.success) "成功 (${serverCheck.latency}ms)" else "失败 - ${serverCheck.error}"}")
 
         // 3. 返回检测结果
         HealthCheckResult(
@@ -118,48 +106,6 @@ class NetworkHealthChecker @Inject constructor() {
             } catch (e: Exception) {
                 // 忽略关闭异常
             }
-        }
-    }
-
-    /**
-     * 从 WebSocket URL 中提取主机名
-     * 例如：ws://192.168.100.100:8000/xiaozhi/v1/ -> 192.168.100.100
-     */
-    private fun extractHost(wsUrl: String): String? {
-        return try {
-            // 将 ws:// 或 wss:// 替换为 http:// 或 https://，方便 URL 解析
-            val httpUrl = wsUrl.replace("ws://", "http://").replace("wss://", "https://")
-            val url = URL(httpUrl)
-            url.host
-        } catch (e: Exception) {
-            Log.e(TAG, "无法解析服务器地址: $wsUrl", e)
-            null
-        }
-    }
-
-    /**
-     * 从 WebSocket URL 中提取端口号
-     * 例如：ws://192.168.100.100:8000/xiaozhi/v1/ -> 8000
-     */
-    private fun extractPort(wsUrl: String): Int? {
-        return try {
-            // 将 ws:// 或 wss:// 替换为 http:// 或 https://，方便 URL 解析
-            val httpUrl = wsUrl.replace("ws://", "http://").replace("wss://", "https://")
-            val url = URL(httpUrl)
-            // 如果 URL 中明确指定了端口，返回该端口；否则返回 null
-            if (url.port != -1) {
-                url.port
-            } else {
-                // 如果没有指定端口，根据协议返回默认端口
-                when {
-                    wsUrl.startsWith("wss://") -> 443
-                    wsUrl.startsWith("ws://") -> 80
-                    else -> null
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "无法解析端口: $wsUrl", e)
-            null
         }
     }
 

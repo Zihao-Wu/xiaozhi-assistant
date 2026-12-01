@@ -28,6 +28,8 @@ interface StandbyPage {
      * 页面内容（Composable 函数）
      * 在 StandbyContainer 中会调用此方法渲染内容
      */
+    // Kotlin 2.0.21 Compose Compiler 对 interface 中带默认值的 @Composable 方法会抛
+    // NotImplementedError: Unknown file（IrUtils.getFile），调用方改为显式传 Modifier
     @Composable
-    fun Content(modifier: Modifier = Modifier)
+    fun Content(modifier: Modifier)
 }

@@ -6,7 +6,6 @@ package com.lumi.assistant.config
  */
 data class AppSettings(
     val vad: VadSettings = VadSettings(),
-    val server: ServerSettings = ServerSettings(),
     val wakeup: WakeupSettings = WakeupSettings(),
     val weather: WeatherSettings = WeatherSettings()
 )
@@ -20,14 +19,6 @@ data class VadSettings(
 
     /** 音量阈值 - 低于此值认为是静音 */
     val volumeThreshold: Int = 900
-)
-
-/**
- * 服务器配置
- */
-data class ServerSettings(
-    /** WebSocket 服务器地址 */
-    val wsUrl: String = "ws://192.168.123.152:8000/xiaozhi/v1/"
 )
 
 /**

@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.sp
 import com.lumi.assistant.model.Message
 import com.lumi.assistant.viewmodel.VoiceAssistantState
 
-// $XBH_AI_PATCH_BEGIN chat-test-page: 文本对话验证页
 /**
  * 对话测试页
  *
@@ -193,4 +192,3 @@ private fun ChatBubble(message: Message) {
         }
     }
 }
-// $XBH_AI_PATCH_END chat-test-page

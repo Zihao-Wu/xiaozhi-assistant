@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lumi.assistant.audio.AudioPlayer
 import com.lumi.assistant.audio.AudioRecorder
+import com.lumi.assistant.audio.SpeechOnsetDetector
 import com.lumi.assistant.config.AppSettings
 import com.lumi.assistant.model.Message
 import com.lumi.assistant.network.WebSocketManager
@@ -50,16 +51,13 @@ data class VoiceAssistantState(
     val recordingSeconds: Float = 0f,
     val emotion: String = "😶",
     val messages: List<Message> = emptyList(),
-    val wsUrl: String = "ws://192.168.100.100:8000/xiaozhi/v1/",
     val isWakeupListening: Boolean = false,
     val isWakeupTriggered: Boolean = false,
     val wakeupStatus: String = "未初始化",
     val waveformBars: List<Float> = List(12) { 0f },
     val currentState: AssistantState = AssistantState.IDLE,
     val healthCheck: HealthCheckResult = HealthCheckResult(),  // 健康检测结果
-    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方绑定状态
     val activation: ActivationState = ActivationState()
-    // $XBH_AI_PATCH_END official-xiaozhi-ota
 )
 
 @HiltViewModel
@@ -70,7 +68,7 @@ class VoiceAssistantViewModel @Inject constructor(
     private val audioPlayer: AudioPlayer,
     private val wakeupManager: WakeupManager,
     private val networkHealthChecker: NetworkHealthChecker,  // 注入健康检测器
-    private val otaManager: OtaManager                        // $XBH_AI_PATCH official-xiaozhi-ota: 官方 OTA 激活
+    private val otaManager: OtaManager
 ) : ViewModel() {
     private val _state = MutableStateFlow(VoiceAssistantState())
     val state: StateFlow<VoiceAssistantState> = _state.asStateFlow()
@@ -90,21 +88,44 @@ class VoiceAssistantViewModel @Inject constructor(
     private val vadHandler = Handler(Looper.getMainLooper())
     private var vadCheckRunnable: Runnable? = null
 
+    private var isContinuousWaiting = false        // 是否处于"对话后等待用户继续说"的窗口
+    private var sendAudioEnabled = true            // 连续等待期间暂停向服务端推流
+    private val continuousHandler = Handler(Looper.getMainLooper())
+    private var continuousTimeoutRunnable: Runnable? = null
+    private val CONTINUOUS_WAIT_MS = 20_000L
+    private var continuousIgnoreUntil = 0L          // 尾音忽略窗口，避免 AI 回答尾音被当作用户开口
+    private val speechOnsetDetector = SpeechOnsetDetector()  // 人声起始判定：音量+过零率+持续时长
+
+    // 唤醒启动重试：录音器刚停止时麦克风尚未释放，唤醒引擎会拿不到麦克风，需要延迟重试
+    private var wakeupRetryIndex = 0
+    private var wakeupRetryRunnable: Runnable? = null
+    private val WAKEUP_RETRY_DELAYS = longArrayOf(300L, 600L, 1200L, 2000L, 3000L)
+    private var recordingRetryCount = 0                  // 唤醒后录音启动失败的重试次数
+
+    // 亮屏时补启动唤醒（熄屏期间系统会拒绝打开麦克风）
+    private val screenOnReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
+            if (intent?.action != android.content.Intent.ACTION_SCREEN_ON) return
+            if (_state.value.isWakeupListening || _state.value.isRecording) return
+            Log.i(TAG, "🔆 屏幕点亮，重新启动唤醒监听")
+            startWakeupListeningDelayed(300)
+        }
+    }
+
     // 音频缓冲队列（录音期间暂存AI音频）
     private val audioBuffer = mutableListOf<ByteArray>()
 
     // 波形数据
     private val volumeHistory = mutableListOf<Float>()
 
-    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: OTA 激活轮询任务
     private var activationJob: kotlinx.coroutines.Job? = null
     private val activationRunnable = Runnable { pollActivationOnce() }
-    // $XBH_AI_PATCH_END official-xiaozhi-ota
 
     init {
         setupWebSocketCallbacks()
         setupAudioRecorder()
         setupToneGenerator()
+        registerScreenOnReceiver()
 
         // 监听配置变化
         viewModelScope.launch {
@@ -112,30 +133,17 @@ class VoiceAssistantViewModel @Inject constructor(
 
             settingsRepository.settingsFlow.collect { settings ->
                 val previousKeyword = currentSettings.wakeup.keyword
-                val previousWsUrl = currentSettings.server.wsUrl
                 currentSettings = settings
-                Log.i(TAG, "⚙️ 配置已更新: VAD静音=${settings.vad.silenceThreshold}ms, VAD音量=${settings.vad.volumeThreshold}, 服务器=${settings.server.wsUrl}, 唤醒词=${settings.wakeup.keyword}")
-
-                // 更新 WebSocket URL
-                _state.update { it.copy(wsUrl = settings.server.wsUrl) }
+                Log.i(TAG, "⚙️ 配置已更新: VAD静音=${settings.vad.silenceThreshold}ms, VAD音量=${settings.vad.volumeThreshold}, 唤醒词=${settings.wakeup.keyword}")
 
                 // 首次加载配置后执行健康检测 + 启动官方 OTA 激活流程
                 if (isFirstLoad) {
                     isFirstLoad = false
                     Log.i(TAG, "🏥 配置加载完成，执行健康检测...")
                     performHealthCheck()
-                    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 网络就绪后再启动 OTA
                     Log.i(TAG, "🔑 网络就绪检测后启动官方 OTA 绑定流程...")
                     startOtaActivationFlow()
-                    // $XBH_AI_PATCH_END official-xiaozhi-ota
                 }
-
-                // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota
-                // 服务器地址由 OTA 下发，不再依赖设置页字段；此处仅保留日志
-                if (settings.server.wsUrl != previousWsUrl && previousWsUrl.isNotEmpty()) {
-                    Log.i(TAG, "ℹ️ 旧服务器配置字段已忽略（官方地址由 OTA 下发）")
-                }
-                // $XBH_AI_PATCH_END official-xiaozhi-ota
 
                 // 如果唤醒词变化，更新唤醒管理器
                 if (settings.wakeup.keyword != previousKeyword) {
@@ -156,9 +164,7 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota
         // 不再无条件自动连接：连接由 OTA 绑定成功后触发（见 startOtaActivationFlow）
-        // $XBH_AI_PATCH_END official-xiaozhi-ota
     }
 
     private fun setupWebSocketCallbacks() {
@@ -175,7 +181,6 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 自动重连耗尽 → 向 OTA 复核绑定状态
         // 注意：连不上**不等于**绑定失效。实测服务端对同一设备只保留一个会话，
         // 旧会话未释放时新连接会被立刻断开。这里绝不清除本地绑定，只按 OTA 的结论决定。
         webSocketManager.onConnectionExhausted = {
@@ -231,7 +236,6 @@ class VoiceAssistantViewModel @Inject constructor(
                 }
             }
         }
-        // $XBH_AI_PATCH_END official-xiaozhi-ota
 
         webSocketManager.onBinaryMessage = { data ->
             mainHandler.post {
@@ -253,7 +257,6 @@ class VoiceAssistantViewModel @Inject constructor(
         webSocketManager.onSttResult = { text ->
             if (text.isNotEmpty()) {
                 mainHandler.post {
-                    // $XBH_AI_PATCH chat-test-page: 服务端会把同一句识别结果回显，
                     // 若本地已经添加过同样内容就不再重复（否则聊天页会出现两条一样的用户消息）
                     val last = _state.value.messages.lastOrNull()
                     if (!(last != null && last.isFromUser && last.content == text)) {
@@ -281,23 +284,11 @@ class VoiceAssistantViewModel @Inject constructor(
                     audioPlayer.clear()
                     resetAiStream()
 
-                    // 如果当前是PLAYING状态，播放完成后返回IDLE
+                    // 如果当前是PLAYING状态，播放完成后进入连续对话等待窗口
                     if (_state.value.currentState == AssistantState.PLAYING) {
-                        Log.i(TAG, "✅ [PLAYING → IDLE] AI播放完成，重新开启唤醒监听")
-
-                        // 🔑 状态转换: PLAYING → IDLE
-                        _state.update {
-                            it.copy(
-                                currentState = AssistantState.IDLE,
-                                wakeupStatus = "等待唤醒",
-                                isWakeupTriggered = false
-                            )
-                        }
-
-                        // 延迟500ms后重新开启唤醒监听（避免AI声音尾音触发唤醒）
-                        mainHandler.postDelayed({
-                            startWakeupListening()
-                        }, 500)
+                        Log.i(TAG, "✅ [PLAYING → 连续等待] AI播放完成，进入20秒连续对话窗口")
+                        // 期间用户开口则续接对话，超时则回未唤醒并重启唤醒词监听
+                        enterContinuousConversationWindow()
                     }
                 }
             }
@@ -321,15 +312,48 @@ class VoiceAssistantViewModel @Inject constructor(
     private fun setupAudioRecorder() {
         audioRecorder = AudioRecorder(
             onAudioData = { data ->
-                webSocketManager.sendAudioData(data)
+                if (sendAudioEnabled) {
+                    webSocketManager.sendAudioData(data)
+                }
             },
             onRecordingTime = { seconds ->
                 _state.update { it.copy(recordingSeconds = seconds) }
             },
             onVolumeUpdate = { volume ->
                 updateWaveform(volume)
+            },
+            onFrameAnalyzed = { volume, zeroCrossRate, periodicity ->
+                handleFrameForContinuous(volume, zeroCrossRate, periodicity)
             }
         )
+    }
+
+    /**
+     * 连续对话窗口内的"用户开口"判定。
+     *
+     * 不再只看音量：音量过阈值只说明有声音，还要满足周期性（人声强周期）、
+     * 过零率落在人声区间，并且连续累计满 [SpeechOnsetDetector.DEFAULT_MIN_VOICED_MS]，
+     * 才算真正开口。因此关门声、键盘声、桌面碰撞、空调风噪都不会误触发。
+     */
+    private fun handleFrameForContinuous(volume: Int, zeroCrossRate: Float, periodicity: Float) {
+        if (!isContinuousWaiting) return
+        if (System.currentTimeMillis() < continuousIgnoreUntil) return
+
+        val triggered = speechOnsetDetector.feed(
+            volume = volume,
+            zeroCrossRate = zeroCrossRate,
+            periodicity = periodicity,
+            threshold = currentSettings.vad.volumeThreshold,
+            nowMs = System.currentTimeMillis()
+        )
+        if (triggered) {
+            Log.i(
+                TAG,
+                "🗣️ 连续对话：检测到人声开口(音量=$volume, 过零率=%.3f, 周期性=%.3f)，续接新一轮对话"
+                    .format(zeroCrossRate, periodicity)
+            )
+            onContinuousSpeechDetected()
+        }
     }
 
     /**
@@ -337,30 +361,33 @@ class VoiceAssistantViewModel @Inject constructor(
      * 只在RECORDING状态时更新波形和VAD检测
      */
     private fun updateWaveform(volume: Int) {
-        // 🔑 关键：只在RECORDING状态时才更新波形和VAD
-        if (_state.value.currentState != AssistantState.RECORDING) {
+        // 🔑 关键：VAD 静音停止只在 RECORDING 状态执行；连续等待/IDLE 状态仅更新波形
+        // 用显式布尔条件替代 early-return，让连续等待也能照常走波形更新
+        val doVad = _state.value.currentState == AssistantState.RECORDING && !isContinuousWaiting
+        if (!doVad && !isContinuousWaiting) {
+            // 非录音、非连续等待：完全跳过
             return
         }
 
         // VAD 检测逻辑（使用配置中的音量阈值）
         // 环境噪音通常在 100-500 之间，说话音量通常在 800 以上
-        if (volume > currentSettings.vad.volumeThreshold) {
-            // 检测到用户声音
-            lastSoundTime = System.currentTimeMillis()
-            isSilent = false
-            Log.d(TAG, "🔊 VAD检测: 音量=$volume (阈值=${currentSettings.vad.volumeThreshold}) -> 更新lastSoundTime")
-        } else {
-            val silenceDuration = System.currentTimeMillis() - lastSoundTime
-            Log.d(TAG, "🔇 VAD检测: 音量=$volume (阈值=${currentSettings.vad.volumeThreshold}) -> 已静音${silenceDuration}ms")
-            // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 新引擎不再回调 onAudioData，此处补上静音停止，避免录音永不结束
-            if (silenceDuration > currentSettings.vad.silenceThreshold && !isSilent) {
-                isSilent = true
-                Log.i(TAG, "VAD: 检测到${silenceDuration}ms静音，停止录音（阈值=${currentSettings.vad.silenceThreshold}ms）")
-                mainHandler.post {
-                    stopRecordingAfterVad()
+        if (doVad) {
+            if (volume > currentSettings.vad.volumeThreshold) {
+                // 检测到用户声音
+                lastSoundTime = System.currentTimeMillis()
+                isSilent = false
+                Log.d(TAG, "🔊 VAD检测: 音量=$volume (阈值=${currentSettings.vad.volumeThreshold}) -> 更新lastSoundTime")
+            } else {
+                val silenceDuration = System.currentTimeMillis() - lastSoundTime
+                Log.d(TAG, "🔇 VAD检测: 音量=$volume (阈值=${currentSettings.vad.volumeThreshold}) -> 已静音${silenceDuration}ms")
+                if (silenceDuration > currentSettings.vad.silenceThreshold && !isSilent) {
+                    isSilent = true
+                    Log.i(TAG, "VAD: 检测到${silenceDuration}ms静音，停止录音（阈值=${currentSettings.vad.silenceThreshold}ms）")
+                    mainHandler.post {
+                        stopRecordingAfterVad()
+                    }
                 }
             }
-            // $XBH_AI_PATCH_END wake-engine-openwakeword
         }
 
         // 将音量归一化到 0-1 范围，使用更灵敏的缩放
@@ -397,18 +424,16 @@ class VoiceAssistantViewModel @Inject constructor(
     }
 
     fun connect() {
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 优先使用 OTA 下发的地址
-        val url = otaManager.wsUrl.takeIf { it.isNotEmpty() } ?: _state.value.wsUrl
+        // 服务器地址完全由官方 OTA 下发（api.tenclass.net），不再回退到任何本地/手动配置的地址。
+        val url = otaManager.wsUrl
         Log.d(TAG, "Connecting to: $url (本地凭据=${otaManager.hasLocalCredentials})")
         if (url.isNotEmpty()) {
             webSocketManager.connect(url)
         } else {
             Log.w(TAG, "无可用 WebSocket 地址，请先完成 OTA 绑定")
         }
-        // $XBH_AI_PATCH_END official-xiaozhi-ota
     }
 
-    // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 官方 OTA 激活状态机
 
     /**
      * 启动 OTA 激活流程：
@@ -440,12 +465,7 @@ class VoiceAssistantViewModel @Inject constructor(
             when (val result = otaManager.checkVersion()) {
                 is OtaResult.Bound -> {
                     Log.i(TAG, "✅ OTA 检测：设备已绑定")
-                    _state.update {
-                        it.copy(
-                            activation = ActivationState(isActivated = true),
-                            wsUrl = result.config.url ?: otaManager.wsUrl
-                        )
-                    }
+                    _state.update { it.copy(activation = ActivationState(isActivated = true)) }
                     mainHandler.postDelayed({ connect() }, 300)
                 }
 
@@ -501,12 +521,7 @@ class VoiceAssistantViewModel @Inject constructor(
                     Log.i(TAG, "✅ 设备绑定成功，重新请求 OTA 获取 websocket 配置")
                     when (val otaResult = otaManager.checkVersion()) {
                         is OtaResult.Bound -> {
-                            _state.update {
-                                it.copy(
-                                    activation = ActivationState(isActivated = true),
-                                    wsUrl = otaResult.config.url ?: otaManager.wsUrl
-                                )
-                            }
+                            _state.update { it.copy(activation = ActivationState(isActivated = true)) }
                             mainHandler.postDelayed({ connect() }, 300)
                         }
                         else -> {
@@ -543,15 +558,10 @@ class VoiceAssistantViewModel @Inject constructor(
         startOtaActivationFlow()
     }
 
-    // $XBH_AI_PATCH_END official-xiaozhi-ota
 
     fun disconnect() {
         stopRecording()
         webSocketManager.disconnect()
-    }
-
-    fun updateWsUrl(url: String) {
-        _state.update { it.copy(wsUrl = url) }
     }
 
     fun startRecording() {
@@ -605,7 +615,6 @@ class VoiceAssistantViewModel @Inject constructor(
         _state.update { it.copy(messages = it.messages + message) }
     }
 
-    // $XBH_AI_PATCH_BEGIN chat-test-page: AI 回复按句聚合
     /** 当前正在生成的 AI 消息 id，null 表示下一条片段开新气泡 */
     private var aiMessageId: Long? = null
     private val aiTextBuffer = StringBuilder()
@@ -645,13 +654,11 @@ class VoiceAssistantViewModel @Inject constructor(
     /** 判断片段是否只有表情/符号，没有实际文字 */
     private fun isEmojiOnly(text: String): Boolean =
         text.none { ch -> ch.isLetterOrDigit() || ch.code in 0x4E00..0x9FFF }
-    // $XBH_AI_PATCH_END chat-test-page
 
     fun clearMessages() {
         _state.update { it.copy(messages = emptyList()) }
     }
 
-    // $XBH_AI_PATCH_BEGIN chat-test-page: 文本对话（不走录音，用于验证云端链路）
     /**
      * 以文本方式发起一轮对话。
      *
@@ -682,7 +689,6 @@ class VoiceAssistantViewModel @Inject constructor(
         webSocketManager.sendTextMessage(content)
         Log.i(TAG, "📤 发送文本对话: $content")
     }
-    // $XBH_AI_PATCH_END chat-test-page
 
     // ===== 唤醒相关方法 =====
 
@@ -713,9 +719,15 @@ class VoiceAssistantViewModel @Inject constructor(
     }
 
     /**
-     * 启动唤醒监听
+     * 启动唤醒监听。
+     *
+     * 关键：启动可能因为麦克风尚未释放而失败（尤其是录音器刚 stop 的几百毫秒内），
+     * 此时必须保持 isWakeupListening=false 并按退避重试，否则会卡在
+     * "状态显示在监听、实际没开麦克风、再也唤不醒"的死状态。
      */
     private fun startWakeupListening() {
+        cancelWakeupRetry()
+
         if (_state.value.isWakeupListening) {
             Log.w(TAG, "Wakeup already listening")
             return
@@ -736,7 +748,13 @@ class VoiceAssistantViewModel @Inject constructor(
             override fun onWakeupError(errorCode: Int, errorMsg: String) {
                 Log.e(TAG, "Wakeup error: code=$errorCode, msg=$errorMsg")
                 mainHandler.post {
-                    _state.update { it.copy(wakeupStatus = "唤醒错误: $errorMsg") }
+                    _state.update {
+                        it.copy(
+                            isWakeupListening = false,
+                            wakeupStatus = "麦克风暂不可用，正在重试..."
+                        )
+                    }
+                    scheduleWakeupRetry()
                 }
             }
 
@@ -748,20 +766,75 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        wakeupManager.startWakeup(listener)
-        _state.update {
-            it.copy(
-                isWakeupListening = true,
-                wakeupStatus = "正在监听 '${currentSettings.wakeup.keyword}'"
-            )
+        val started = wakeupManager.startWakeup(listener)
+        if (started) {
+            wakeupRetryIndex = 0
+            _state.update {
+                it.copy(
+                    isWakeupListening = true,
+                    wakeupStatus = "正在监听 '${currentSettings.wakeup.keyword}'"
+                )
+            }
+            Log.i(TAG, "Wakeup listening started: ${currentSettings.wakeup.keyword}")
+        } else {
+            // 麦克风被占用：保持未监听状态，退避重试
+            _state.update {
+                it.copy(
+                    isWakeupListening = false,
+                    wakeupStatus = "麦克风暂不可用，正在重试..."
+                )
+            }
+            scheduleWakeupRetry()
         }
-        Log.i(TAG, "Wakeup listening started: ${currentSettings.wakeup.keyword}")
+    }
+
+    /** 唤醒启动失败后按 300ms→3s 退避重试，之后转为 10 秒一次的保底重试 */
+    private fun scheduleWakeupRetry() {
+        if (wakeupRetryIndex >= WAKEUP_RETRY_DELAYS.size) {
+            // 常见于熄屏时系统禁止打开麦克风：不放弃，低频保底重试，亮屏后能自动接上
+            Log.w(TAG, "唤醒启动连续失败，转为 10 秒一次保底重试（可能是熄屏限制了麦克风）")
+            _state.update { it.copy(wakeupStatus = "麦克风暂不可用，等待恢复") }
+            wakeupRetryIndex = 0
+            wakeupRetryRunnable = Runnable { startWakeupListening() }
+            mainHandler.postDelayed(wakeupRetryRunnable!!, 10_000)
+            return
+        }
+        val delay = WAKEUP_RETRY_DELAYS[wakeupRetryIndex++]
+        Log.i(TAG, "唤醒启动重试 #$wakeupRetryIndex，${delay}ms 后重试")
+        wakeupRetryRunnable = Runnable { startWakeupListening() }
+        mainHandler.postDelayed(wakeupRetryRunnable!!, delay)
+    }
+
+    private fun cancelWakeupRetry() {
+        wakeupRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        wakeupRetryRunnable = null
+    }
+
+    /**
+     * 监听屏幕点亮。
+     *
+     * 熄屏期间系统（尤其 MIUI）会拒绝应用打开麦克风，唤醒引擎起不来；
+     * 用户点亮屏幕时立刻补一次启动，避免要手动重开应用才能再唤醒。
+     */
+    private fun registerScreenOnReceiver() {
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                screenOnReceiver,
+                android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "注册亮屏广播失败: ${e.message}")
+        }
     }
 
     /**
      * 停止唤醒监听
      */
     private fun stopWakeupListening() {
+        cancelWakeupRetry()
+
         if (!_state.value.isWakeupListening) {
             Log.w(TAG, "Wakeup not listening")
             return
@@ -798,12 +871,23 @@ class VoiceAssistantViewModel @Inject constructor(
         wakeupManager.stopWakeup()
         _state.update { it.copy(isWakeupListening = false) }
 
-        // 如果已连接WebSocket,立即开始录音（无延迟，波形即为视觉反馈）
+        // 唤醒引擎释放麦克风有滞后，稍等再开录音，否则 AudioRecord 可能拿不到麦克风
         if (_state.value.isConnected) {
-            startRecordingAfterWakeup()
+            mainHandler.postDelayed({ startRecordingAfterWakeup() }, 250)
         } else {
-            _state.update { it.copy(wakeupStatus = "请先连接WebSocket") }
-            resetWakeup()
+            // 熄屏期间 WebSocket 常被 Doze 断开，唤醒后先快速重连再录音，
+            // 否则会出现"beep 响了却没有反应"
+            Log.w(TAG, "唤醒时尚未连接，先尝试重连")
+            _state.update { it.copy(wakeupStatus = "正在重连...") }
+            connect()
+            mainHandler.postDelayed({
+                if (_state.value.isConnected) {
+                    startRecordingAfterWakeup()
+                } else {
+                    _state.update { it.copy(wakeupStatus = "网络未连接，请稍后重试") }
+                    resetWakeup()
+                }
+            }, 1500)
         }
     }
 
@@ -811,6 +895,13 @@ class VoiceAssistantViewModel @Inject constructor(
      * 唤醒后开始录音
      */
     private fun startRecordingAfterWakeup() {
+        // （防止唤醒词/手动点击触发时 sendAudioEnabled 仍为 false 导致录音不上传）
+        if (isContinuousWaiting) {
+            cancelContinuousTimeout()
+            isContinuousWaiting = false
+        }
+        sendAudioEnabled = true
+        speechOnsetDetector.reset()
         if (_state.value.isConnected && !_state.value.isRecording) {
             // 如果正在播放,先中断
             if (_state.value.isSpeaking) {
@@ -824,6 +915,7 @@ class VoiceAssistantViewModel @Inject constructor(
             Log.i(TAG, "🗑️ 清空音频缓冲区")
 
             if (audioRecorder.start(context)) {
+                recordingRetryCount = 0
                 webSocketManager.sendListenStart()
 
                 // 🔑 状态转换: IDLE → RECORDING
@@ -841,6 +933,17 @@ class VoiceAssistantViewModel @Inject constructor(
                 startVadCheck()
 
                 Log.i(TAG, "🎤 [IDLE → RECORDING] 唤醒后开始录音")
+            } else if (recordingRetryCount < 2) {
+                // 唤醒引擎刚释放麦克风时可能还拿不到，短暂退避后重试，避免"唤醒了却没反应"
+                recordingRetryCount++
+                val delay = 300L * recordingRetryCount
+                Log.w(TAG, "录音启动失败，${delay}ms 后重试（第 $recordingRetryCount 次）")
+                mainHandler.postDelayed({ startRecordingAfterWakeup() }, delay)
+            } else {
+                recordingRetryCount = 0
+                Log.e(TAG, "录音启动多次失败，麦克风不可用，回到未唤醒")
+                _state.update { it.copy(wakeupStatus = "麦克风被占用，请重试") }
+                backToIdleAndWakeup()
             }
         }
     }
@@ -867,7 +970,6 @@ class VoiceAssistantViewModel @Inject constructor(
         }
     }
 
-    // $XBH_AI_PATCH_BEGIN wake-feedback: 手动点击开始说话（不依赖唤醒词）
     /**
      * 点击语音栏直接开始一轮对话。
      *
@@ -897,7 +999,6 @@ class VoiceAssistantViewModel @Inject constructor(
         }
         startRecordingAfterWakeup()
     }
-    // $XBH_AI_PATCH_END wake-feedback
 
     /**
      * 设置提示音生成器
@@ -1023,18 +1124,9 @@ class VoiceAssistantViewModel @Inject constructor(
                 audioBuffer.clear()
                 Log.i(TAG, "🗑️ 清空音频缓冲区")
             } else {
-                // 没有AI音频，直接返回IDLE状态
-                Log.i(TAG, "⚠️ 没有缓冲的AI音频，直接返回IDLE")
-                _state.update {
-                    it.copy(
-                        isRecording = false,
-                        recordingSeconds = 0f,
-                        currentState = AssistantState.IDLE,
-                        wakeupStatus = "等待唤醒"
-                    )
-                }
-                // 重新开启唤醒监听
-                startWakeupListening()
+                // 让用户在20秒内可继续说话，而非立即回到需重新唤醒的状态
+                Log.i(TAG, "⚠️ 没有缓冲的AI音频，进入连续对话等待窗口")
+                enterContinuousConversationWindow()
             }
         }
     }
@@ -1054,15 +1146,142 @@ class VoiceAssistantViewModel @Inject constructor(
     }
 
     /**
+     * 进入连续对话等待窗口：一轮对话结束后调用。
+     * - 状态保持"已唤醒"(isWakeupTriggered=true)，但切回 IDLE 显示等待用户输入；
+     * - 不重新开启唤醒词监听（麦克风不能被唤醒引擎占用）；
+     * - 启动 audioRecorder 做纯音量检测（sendAudioEnabled=false，不推流）；
+     * - 20 秒内用户开口 → [onContinuousSpeechDetected] 续接对话；否则 [onContinuousTimeout] 回未唤醒。
+     */
+    private fun enterContinuousConversationWindow() {
+        // 取消可能存在的旧窗口
+        cancelContinuousTimeout()
+
+        if (!_state.value.isConnected) {
+            Log.w(TAG, "未连接，跳过连续对话窗口，直接回未唤醒")
+            backToIdleAndWakeup()
+            return
+        }
+
+        isContinuousWaiting = true
+        sendAudioEnabled = false
+        speechOnsetDetector.reset()
+
+        _state.update {
+            it.copy(
+                currentState = AssistantState.IDLE,
+                isRecording = false,
+                isSpeaking = false,
+                recordingSeconds = 0f,
+                isWakeupTriggered = true,
+                wakeupStatus = "请继续说话（${CONTINUOUS_WAIT_MS / 1000}秒）...",
+                emotion = "👂"
+            )
+        }
+
+        // TTS 尾音忽略窗口：1 秒内的声音不视为用户开口（播放器/扬声器余音常延后于此）
+        continuousIgnoreUntil = System.currentTimeMillis() + 1000
+
+        // 启动轻量录音做音量检测（不推流）。避免与唤醒引擎抢占麦克风：本窗口期间唤醒引擎保持停止。
+        if (!audioRecorder.isRecording()) {
+            if (audioRecorder.start(context)) {
+                Log.i(TAG, "🎧 连续对话窗口：麦克风监听已启动")
+            } else {
+                Log.w(TAG, "连续对话窗口：麦克风启动失败，回未唤醒")
+                onContinuousTimeout()
+                return
+            }
+        }
+        lastSoundTime = System.currentTimeMillis()
+        isSilent = true
+
+        // 20 秒超时
+        continuousTimeoutRunnable = Runnable { onContinuousTimeout() }
+        continuousHandler.postDelayed(continuousTimeoutRunnable!!, CONTINUOUS_WAIT_MS)
+        Log.i(TAG, "⏰ 连续对话窗口已开启（${CONTINUOUS_WAIT_MS / 1000}秒）")
+    }
+
+    /** 连续对话窗口内检测到用户开口：取消超时，开启新一轮正式录音对话 */
+    private fun onContinuousSpeechDetected() {
+        if (!isContinuousWaiting) return
+        Log.i(TAG, "🗣️ 连续对话命中，续接新一轮对话")
+        cancelContinuousTimeout()
+        isContinuousWaiting = false
+        sendAudioEnabled = true
+        speechOnsetDetector.reset()
+        // audioRecorder 已在运行，直接发 listen start 进入录音态
+        webSocketManager.sendListenStart()
+        _state.update {
+            it.copy(
+                isRecording = true,
+                recordingSeconds = 0f,
+                currentState = AssistantState.RECORDING,
+                wakeupStatus = "正在录音...",
+                emotion = "👂"
+            )
+        }
+        lastSoundTime = System.currentTimeMillis()
+        isSilent = false
+        startVadCheck()
+        Log.i(TAG, "🎤 [连续对话 → RECORDING] 已续接")
+    }
+
+    /** 20 秒超时：退出连续对话窗口，回到未唤醒并重启唤醒词监听 */
+    private fun onContinuousTimeout() {
+        if (!isContinuousWaiting) return
+        Log.i(TAG, "⏰ 连续对话窗口超时（${CONTINUOUS_WAIT_MS / 1000}秒无输入），回到未唤醒状态")
+        isContinuousWaiting = false
+        sendAudioEnabled = true
+        speechOnsetDetector.reset()
+        // 停止用于音量检测的录音
+        if (audioRecorder.isRecording()) {
+            audioRecorder.stop()
+        }
+        clearWaveform()
+        backToIdleAndWakeup()
+    }
+
+    /**
+     * 回到 IDLE 未唤醒状态并重新开启唤醒词监听。
+     *
+     * 延迟 1200ms 是必须的：录音器 stop() 之后系统释放麦克风有滞后，
+     * 若立刻启动唤醒引擎会拿到 STATE_UNINITIALIZED 的 AudioRecord，
+     * 表现为"唤醒再也唤不醒"。延迟之外还有 [scheduleWakeupRetry] 兜底。
+     */
+    private fun backToIdleAndWakeup() {
+        _state.update {
+            it.copy(
+                currentState = AssistantState.IDLE,
+                isRecording = false,
+                isSpeaking = false,
+                recordingSeconds = 0f,
+                isWakeupTriggered = false,
+                wakeupStatus = "等待唤醒",
+                emotion = "😶"
+            )
+        }
+        startWakeupListeningDelayed(1200)
+    }
+
+    /** 延迟启动唤醒监听（期间若被新的唤醒/录音打断，[startWakeupListening] 会自行校正状态） */
+    private fun startWakeupListeningDelayed(delayMs: Long) {
+        cancelWakeupRetry()
+        wakeupRetryRunnable = Runnable { startWakeupListening() }
+        mainHandler.postDelayed(wakeupRetryRunnable!!, delayMs)
+    }
+
+    private fun cancelContinuousTimeout() {
+        continuousTimeoutRunnable?.let { continuousHandler.removeCallbacks(it) }
+        continuousTimeoutRunnable = null
+    }
+
+    /**
      * 执行网络健康检测
      * 检测互联网连接和服务器可达性
      */
     fun performHealthCheck() {
         viewModelScope.launch {
             Log.i(TAG, "🏥 开始执行健康检测...")
-            // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 固定检测官方服务器
             val result = networkHealthChecker.performHealthCheck()
-            // $XBH_AI_PATCH_END official-xiaozhi-ota
 
             // 更新状态
             _state.update { it.copy(healthCheck = result) }
@@ -1079,14 +1298,15 @@ class VoiceAssistantViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 取消激活轮询与任务
         activationJob?.cancel()
         mainHandler.removeCallbacks(activationRunnable)
-        // $XBH_AI_PATCH_END official-xiaozhi-ota
         disconnect()
         wakeupManager.release()
         toneGenerator?.release()
         toneGenerator = null
         vadCheckRunnable?.let { vadHandler.removeCallbacks(it) }
+        cancelContinuousTimeout()
+        cancelWakeupRetry()
+        runCatching { context.unregisterReceiver(screenOnReceiver) }
     }
 }

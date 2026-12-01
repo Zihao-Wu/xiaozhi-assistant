@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
-// $XBH_AI_PATCH_BEGIN wake-word-own-engine: 自实现 openwakeword 推理，规避第三方库的输入归一化缺陷
 /**
  * openwakeword 本地唤醒检测器（直接调用 onnxruntime-android）。
  *
@@ -69,22 +68,23 @@ class OpenWakeWordDetector(private val context: Context) {
      * 启动检测。
      * @param onScore 每帧置信度回调（用于界面/日志观测灵敏度）
      * @param onDetected 命中回调，参数为置信度
+     * @return 是否真正启动成功。麦克风被占用时会返回 false，调用方应重试。
      */
     fun start(
         modelFile: String,
         onScore: ((Float) -> Unit)? = null,
         onDetected: (Float) -> Unit,
         onError: (String) -> Unit
-    ) {
+    ): Boolean {
         if (running.get()) {
             Log.w(TAG, "已在运行，忽略重复启动")
-            return
+            return true
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
             onError("缺少录音权限")
-            return
+            return false
         }
 
         this.modelFile = modelFile
@@ -94,7 +94,7 @@ class OpenWakeWordDetector(private val context: Context) {
             Log.e(TAG, "模型加载失败", e)
             onError("唤醒模型加载失败: ${e.message}")
             release()
-            return
+            return false
         }
 
         val minBuf = AudioRecord.getMinBufferSize(
@@ -115,14 +115,14 @@ class OpenWakeWordDetector(private val context: Context) {
             Log.e(TAG, "AudioRecord 创建失败", e)
             onError("麦克风初始化失败: ${e.message}")
             release()
-            return
+            return false
         }
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             onError("麦克风不可用（可能被其他应用占用）")
             record.release()
             release()
-            return
+            return false
         }
         audioRecord = record
         running.set(true)
@@ -132,6 +132,7 @@ class OpenWakeWordDetector(private val context: Context) {
             start()
         }
         Log.i(TAG, "唤醒检测已启动: model=$modelFile, threshold=$threshold")
+        return true
     }
 
     private fun loadModels(modelFile: String) {
@@ -297,6 +298,12 @@ class OpenWakeWordDetector(private val context: Context) {
                 val row = FloatArray(MEL_BINS)
                 repeat(frames) {
                     fb.get(row)
+                    // openwakeword 官方 AudioFeatures._get_melspectrogram 默认
+                    // melspec_transform=lambda x: x/10+2；embedding 模型是用变换后的值（约 2~11）
+                    // 训练的，直接把原始 log-mel（约 60~100）喂给 embedding 会让分类 score
+                    // 恒在 0.00x，唤醒永不触发。
+                    // 实测：官方 alexa 测试音频，缺此变换 max=0.0005，补齐后 max=1.0000。
+                    for (j in 0 until MEL_BINS) row[j] = row[j] / 10f + 2f
                     out.add(row.copyOf())
                 }
                 return out
@@ -358,4 +365,3 @@ class OpenWakeWordDetector(private val context: Context) {
         env = null
     }
 }
-// $XBH_AI_PATCH_END wake-word-own-engine

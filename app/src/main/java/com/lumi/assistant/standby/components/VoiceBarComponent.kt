@@ -33,9 +33,7 @@ fun VoiceBarComponent(
     Surface(
         modifier = modifier
             .height(80.dp)
-            // $XBH_AI_PATCH_BEGIN wake-feedback: 点击直接开始对话，绕开唤醒词限制
             .clickable { onTap() },
-            // $XBH_AI_PATCH_END wake-feedback
         shape = RoundedCornerShape(16.dp),
         color = Color.White.copy(alpha = 0.1f)
     ) {

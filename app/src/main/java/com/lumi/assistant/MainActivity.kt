@@ -2,6 +2,7 @@ package com.lumi.assistant
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
@@ -21,6 +22,7 @@ import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.rememberNavController
 import com.lumi.assistant.navigation.LumiNavGraph
+import com.lumi.assistant.service.WakeupForegroundService
 import com.lumi.assistant.ui.theme.LumiassistantTheme
 import com.lumi.assistant.viewmodel.VoiceAssistantViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -38,11 +40,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         Log.d(TAG, "Permission request result: $permissions")
-        allPermissionsGranted = permissions.values.all { it }
+        // 通知权限只影响前台服务通知的可见性，不参与核心功能判定
+        allPermissionsGranted = permissions
+            .filterKeys { it != Manifest.permission.POST_NOTIFICATIONS }
+            .values.all { it }
 
         if (allPermissionsGranted) {
             Log.i(TAG, "All permissions granted successfully")
             Toast.makeText(this, "权限已授予", Toast.LENGTH_SHORT).show()
+            ensureForegroundService()
         } else {
             val deniedPermissions = permissions.filter { !it.value }.keys
             val grantedPermissions = permissions.filter { it.value }.keys
@@ -66,6 +72,9 @@ class MainActivity : ComponentActivity() {
 
         // 保持屏幕常亮
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        // 熄屏唤醒依赖麦克风前台服务：只有应用可见时才能启动（Android 12+ 限制）
+        ensureForegroundService()
 
         // 启用边到边显示 (Edge-to-Edge)
         enableEdgeToEdge()
@@ -112,15 +121,33 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * 确保麦克风前台服务在跑。有前台服务身份后，熄屏/后台也能打开麦克风做唤醒监听，
+     * 否则系统会让 AudioRecord 直接初始化失败（表现为熄屏后彻底唤不醒）。
+     */
+    private fun ensureForegroundService() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED
+        ) {
+            WakeupForegroundService.start(this)
+        } else {
+            Log.w(TAG, "录音权限未授予，暂不启动麦克风前台服务")
+        }
+    }
+
+    /**
      * 请求必要权限(录音权限 + 电话状态权限 + 位置权限)
      */
     private fun requestPermissions() {
-        val requiredPermissions = arrayOf(
+        val requiredPermissions = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION
         )
+        // Android 13+ 前台服务通知需要该权限，否则通知不显示，部分 ROM 会因此限制后台录音
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requiredPermissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         Log.d(TAG, "Checking permissions...")
         requiredPermissions.forEach { permission ->

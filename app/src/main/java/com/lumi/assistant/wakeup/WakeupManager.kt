@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
-// $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒引擎改用自实现的 openwakeword 推理
 /**
  * 语音唤醒管理器（openwakeword + onnxruntime-android）
  *
@@ -58,22 +57,25 @@ class WakeupManager(private val context: Context) {
     }
 
     /**
-     * 启动唤醒监听
+     * 启动唤醒监听。
+     *
+     * @return 是否真正启动成功。麦克风被占用（如录音器刚停止、系统未释放）时返回 false，
+     *         调用方需要延迟重试，否则会卡在"看似在监听、实际没开麦克风"的状态。
      */
-    fun startWakeup(listener: WakeupListener) {
+    fun startWakeup(listener: WakeupListener): Boolean {
         if (!isInitialized.get()) {
             Log.e(TAG, "引擎未初始化")
             listener.onWakeupError(-1, "引擎未初始化")
-            return
+            return false
         }
         if (isListening.get()) {
             Log.w(TAG, "已在监听中")
-            return
+            return true
         }
 
         wakeupListener = listener
         val d = detector ?: OpenWakeWordDetector(context).also { detector = it }
-        try {
+        val started = try {
             d.start(
                 modelFile = currentModelFile,
                 onScore = null,
@@ -89,13 +91,19 @@ class WakeupManager(private val context: Context) {
                     wakeupListener?.onWakeupError(-3, msg)
                 }
             )
-            isListening.set(true)
-            Log.i(TAG, "唤醒监听已启动: model=$currentModelFile, name=$currentKeywordName")
         } catch (e: Exception) {
-            isListening.set(false)
             Log.e(TAG, "启动唤醒失败", e)
             listener.onWakeupError(-3, "启动唤醒失败: ${e.message}")
+            false
         }
+
+        isListening.set(started)
+        if (started) {
+            Log.i(TAG, "唤醒监听已启动: model=$currentModelFile, name=$currentKeywordName")
+        } else {
+            Log.w(TAG, "唤醒监听启动失败，麦克风暂不可用，等待重试")
+        }
+        return started
     }
 
     /**
@@ -167,4 +175,3 @@ class WakeupManager(private val context: Context) {
         Log.i(TAG, "WakeupManager 已释放")
     }
 }
-// $XBH_AI_PATCH_END wake-engine-openwakeword

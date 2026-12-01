@@ -63,7 +63,8 @@ fun StandbyContainer(
                 }
 
                 // 渲染页面内容
-                page.Content()
+                // 配合 StandbyPage.Content 移除接口默认参数（Compose Compiler bug 规避）
+                page.Content(Modifier)
             }
 
             // 未来可添加更多待机页面...
@@ -80,7 +81,6 @@ fun StandbyContainer(
             onTapVoiceBar = onTapVoiceBar
         )
 
-        // $XBH_AI_PATCH_BEGIN official-xiaozhi-ota: 未绑定时显示 6 位验证码浮层
         val act = state.activation
         if (!act.isActivated && !act.code.isNullOrEmpty() && state.currentState == AssistantState.IDLE) {
             Card(
@@ -125,6 +125,5 @@ fun StandbyContainer(
                 }
             }
         }
-        // $XBH_AI_PATCH_END official-xiaozhi-ota
     }
 }

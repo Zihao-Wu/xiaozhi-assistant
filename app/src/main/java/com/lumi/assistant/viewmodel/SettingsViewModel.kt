@@ -55,15 +55,6 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * 更新服务器地址
-     */
-    fun updateServerUrl(url: String) {
-        viewModelScope.launch {
-            repository.updateServerUrl(url)
-        }
-    }
-
-    /**
      * 更新唤醒词
      */
     fun updateWakeupKeyword(keyword: String) {
