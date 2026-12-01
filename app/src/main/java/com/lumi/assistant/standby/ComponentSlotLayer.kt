@@ -128,6 +128,10 @@ private fun BoxScope.RenderSlot(
                         VoiceBarComponent(
                             assistantState = assistantState.currentState,
                             isRecording = assistantState.isRecording,
+                            isContinuousWaiting = assistantState.isContinuousWaiting,
+                            continuousRemainSeconds = assistantState.continuousRemainSeconds,
+                            isSpeaking = assistantState.isSpeaking,
+                            isConnected = assistantState.isConnected,
                             waveformBars = assistantState.waveformBars,
                             messages = assistantState.messages,
                             wakeupKeyword = wakeupKeyword,

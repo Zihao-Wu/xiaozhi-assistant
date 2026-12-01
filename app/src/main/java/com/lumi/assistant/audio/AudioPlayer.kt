@@ -27,6 +27,10 @@ class AudioPlayer {
     @Volatile
     private var isPlaying = false
 
+    // 最后一次入队时间：用于估算"是否真的还在出声"（见 isSpeakingNow）
+    @Volatile
+    private var lastEnqueueAt = 0L
+
     fun start() {
         if (isPlaying) {
             Log.d(TAG, "Already playing, skip start")
@@ -72,6 +76,7 @@ class AudioPlayer {
     fun enqueue(opusData: ByteArray) {
         if (opusData.isNotEmpty()) {
             val added = audioQueue.offer(opusData)
+            lastEnqueueAt = System.currentTimeMillis()
             Log.d(TAG, "Enqueued ${opusData.size} bytes, success=$added, queueSize=${audioQueue.size}")
         }
     }
@@ -180,4 +185,21 @@ class AudioPlayer {
     }
 
     fun isPlaying(): Boolean = isPlaying
+
+    /**
+     * 是否正在出声（扬声器有声音）。
+     *
+     * [isPlaying] 只是"播放器已启动"的标志，连接成功后一直为 true，不能用它判断播报状态。
+     * 这里按队列剩余块数估算：服务端每块 60ms，再留 200ms 尾音。
+     * 连续对话判定必须用它——AI 播报期间若把扬声器声音当作用户开口，
+     * 会形成"播放→被听到→续接录音→又回答→再播放"的死循环。
+     */
+    fun isSpeakingNow(): Boolean {
+        if (!isPlaying) return false
+        if (audioQueue.isNotEmpty()) return true
+        // 600ms 而不是 200ms：AudioTrack 写入后还有缓冲延迟，
+        // 尾音判定太短会让麦克风把扬声器余音当成用户开口（自激）。
+        val remainMs = 600L
+        return System.currentTimeMillis() - lastEnqueueAt < remainMs
+    }
 }
