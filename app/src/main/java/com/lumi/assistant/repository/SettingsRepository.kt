@@ -51,7 +51,7 @@ class SettingsRepository(private val context: Context) {
                 wsUrl = preferences[SERVER_WS_URL] ?: "ws://192.168.100.100:8000/xiaozhi/v1/"
             ),
             wakeup = WakeupSettings(
-                keyword = preferences[WAKEUP_KEYWORD] ?: "你好天天"
+                keyword = preferences[WAKEUP_KEYWORD] ?: "Hey Jarvis"
             ),
             weather = WeatherSettings(
                 enabled = preferences[WEATHER_ENABLED] ?: true,

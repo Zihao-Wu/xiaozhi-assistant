@@ -2,25 +2,18 @@ package com.lumi.assistant.wakeup
 
 import android.content.Context
 import android.util.Log
-import com.rementia.openwakeword.lib.WakeWordEngine
-import com.rementia.openwakeword.lib.model.DetectionMode
-import com.rementia.openwakeword.lib.model.WakeWordModel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
-// $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒引擎由讯飞 AIKit 迁移至 openwakeword (ONNX)
+// $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒引擎改用自实现的 openwakeword 推理
 /**
- * 语音唤醒管理器（openwakeword-android-kt）
+ * 语音唤醒管理器（openwakeword + onnxruntime-android）
  *
  * 对外接口保持不变（initSDK / startWakeup / stopWakeup / updateKeyword / release），
- * ViewModel 层无需改动。内部由讯飞 AIKit 替换为基于 ONNX 的本地唤醒引擎。
+ * ViewModel 层无需改动。
  *
- * 注意：ONNX 模型的唤醒词由模型文件决定，设置页传入的任意文本无法即时生效，
- * 仅通过 [WakeupConfig.resolveModel] 映射到已内置的可用模型。
+ * 内部不再使用 `xyz.rementia:openwakeword`：该库把 PCM 归一化到 [-1,1] 后喂给
+ * mel 模型，与 openwakeword 要求的 int16 数值范围不符，导致置信度恒定在 0.0008、
+ * 唤醒永不触发（已实测确认）。改为 [OpenWakeWordDetector] 直接推理。
  */
 class WakeupManager(private val context: Context) {
 
@@ -31,24 +24,21 @@ class WakeupManager(private val context: Context) {
     private val isInitialized = AtomicBoolean(false)
     private val isListening = AtomicBoolean(false)
 
-    private var engine: WakeWordEngine? = null
+    private var detector: OpenWakeWordDetector? = null
     private var wakeupListener: WakeupListener? = null
     private var currentModelFile = WakeupConfig.WAKE_WORD_MODEL
     private var currentKeywordName = WakeupConfig.WAKE_WORD_NAME
 
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-
     /**
      * 初始化唤醒引擎。
-     * openwakeword 无授权流程，此处仅校验 assets 中模型文件是否齐全，
-     * 实际引擎在 startWakeup 时构建，避免常驻占用麦克风。
+     * 无授权流程，此处仅校验 assets 中模型文件是否齐全，实际推理在 startWakeup 时构建。
      */
     fun initSDK(onSuccess: () -> Unit, onError: (String) -> Unit) {
         try {
             val required = listOf(
                 WakeupConfig.MEL_SPECTROGRAM_MODEL,
                 WakeupConfig.EMBEDDING_MODEL,
-                WakeupConfig.WAKE_WORD_MODEL
+                currentModelFile
             )
             val assets = context.assets.list("")?.toSet() ?: emptySet()
             val missing = required.filter { it !in assets }
@@ -59,7 +49,7 @@ class WakeupManager(private val context: Context) {
                 return
             }
             isInitialized.set(true)
-            Log.i(TAG, "openwakeword 模型校验通过，初始化完成")
+            Log.i(TAG, "唤醒模型校验通过 ($currentModelFile)，初始化完成")
             onSuccess()
         } catch (e: Exception) {
             Log.e(TAG, "初始化失败", e)
@@ -82,51 +72,34 @@ class WakeupManager(private val context: Context) {
         }
 
         wakeupListener = listener
+        val d = detector ?: OpenWakeWordDetector(context).also { detector = it }
         try {
-            val model = WakeWordModel(
-                name = currentKeywordName,
-                modelPath = currentModelFile,
-                threshold = WakeupConfig.WAKE_WORD_THRESHOLD
-            )
-
-            engine = WakeWordEngine(
-                context = context,
-                models = listOf(model),
-                detectionMode = DetectionMode.SINGLE_BEST,
-                detectionCooldownMs = WakeupConfig.DETECTION_COOLDOWN_MS,
-                scope = scope
-            ).also { wwe ->
-
-                // 采集检测事件
-                scope.launch {
-                    wwe.detections
-                        .catch { e ->
-                            Log.e(TAG, "唤醒检测流异常", e)
-                            wakeupListener?.onWakeupError(-2, "检测异常: ${e.message}")
-                        }
-                        .collect { detection ->
-                            Log.i(TAG, "唤醒命中: ${detection.model.name}, score=${detection.score}")
-                            // 引擎回调在后台线程，切回主线程由 ViewModel 处理
-                            wakeupListener?.onWakeupSuccess(
-                                detection.model.name,
-                                (detection.score * 100).toInt()
-                            )
-                        }
+            d.start(
+                modelFile = currentModelFile,
+                onScore = null,
+                onDetected = { score ->
+                    Log.i(TAG, "唤醒命中: $currentKeywordName, score=$score")
+                    wakeupListener?.onWakeupSuccess(
+                        currentKeywordName,
+                        (score * 100).toInt()
+                    )
+                },
+                onError = { msg ->
+                    isListening.set(false)
+                    wakeupListener?.onWakeupError(-3, msg)
                 }
-
-                wwe.start()
-            }
-
+            )
             isListening.set(true)
             Log.i(TAG, "唤醒监听已启动: model=$currentModelFile, name=$currentKeywordName")
         } catch (e: Exception) {
+            isListening.set(false)
             Log.e(TAG, "启动唤醒失败", e)
             listener.onWakeupError(-3, "启动唤醒失败: ${e.message}")
         }
     }
 
     /**
-     * 更新唤醒词。ONNX 引擎下仅映射到已内置模型。
+     * 更新唤醒词。ONNX 引擎下映射到已内置模型。
      */
     fun updateKeyword(newKeyword: String) {
         if (newKeyword.isBlank()) {
@@ -155,18 +128,24 @@ class WakeupManager(private val context: Context) {
         }
     }
 
+    /** 运行期调整灵敏度（0~1），0 表示沿用配置默认值 */
+    fun setThreshold(value: Float) {
+        if (value <= 0f) return
+        detector?.threshold = value
+        Log.i(TAG, "唤醒阈值已调整为 $value")
+    }
+
     /**
-     * 停止唤醒监听
+     * 停止唤醒监听（会释放麦克风，供后续录音使用）
      */
     fun stopWakeup() {
         if (!isListening.get()) return
         try {
-            engine?.stop()
+            detector?.stop()
             Log.i(TAG, "唤醒监听已停止")
         } catch (e: Exception) {
             Log.e(TAG, "停止唤醒失败", e)
         } finally {
-            engine = null
             isListening.set(false)
         }
     }
@@ -175,17 +154,14 @@ class WakeupManager(private val context: Context) {
      * 释放资源
      */
     fun release() {
-        // stopWakeup 会置空 engine，先保留实例引用再释放
-        val currentEngine = engine
         if (isListening.get()) stopWakeup()
         try {
-            currentEngine?.release()
+            detector?.release()
         } catch (e: Exception) {
             Log.e(TAG, "释放引擎失败", e)
         } finally {
-            engine = null
+            detector = null
         }
-        // 保留 scope：WakeupManager 为单例，ViewModel 清除后可能重新初始化
         wakeupListener = null
         isInitialized.set(false)
         Log.i(TAG, "WakeupManager 已释放")

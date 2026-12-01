@@ -35,7 +35,7 @@ data class ServerSettings(
  */
 data class WakeupSettings(
     /** 唤醒关键词 */
-    val keyword: String = "你好天天"
+    val keyword: String = "Hey Jarvis"
 )
 
 /**

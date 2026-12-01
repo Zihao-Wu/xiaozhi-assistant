@@ -130,12 +130,24 @@ fun SettingsScreen(
 
                 // $XBH_AI_PATCH_BEGIN wake-feedback: 说明本地唤醒词的真实约束
                 Text(
-                    text = "本地唤醒使用 ONNX 模型，唤醒词由模型文件决定，改文字不会改变识别内容。" +
-                        "当前内置模型只识别英文 \"Hello World\"；中文唤醒词需要训练专用模型。" +
-                        "在此之前可以点首页底部的语音条直接说话。",
+                    text = "唤醒词由内置 ONNX 模型决定，改文字不会改变识别内容。" +
+                        "内置模型均为英文预训练模型，点击下方按钮切换；" +
+                        "中文唤醒词需要训练专用模型后放入 assets 并登记。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                // 内置模型快捷切换，省去手动输入模型名
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.lumi.assistant.wakeup.WakeupConfig.AVAILABLE_MODELS.keys.forEach { name ->
+                        OutlinedButton(
+                            onClick = { keyword = name },
+                            enabled = keyword != name
+                        ) {
+                            Text(name)
+                        }
+                    }
+                }
                 // $XBH_AI_PATCH_END wake-feedback
 
                 if (keyword != settings.wakeup.keyword) {

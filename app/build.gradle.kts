@@ -115,8 +115,9 @@ dependencies {
     // Opus Codec for audio decoding - JNI wrapper (local AAR)
     implementation(files("libs/opus.aar"))
 
-    // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 替换讯飞 AIKit 为 openwakeword (ONNX 本地唤醒)
-    implementation(libs.openwakeword)
+    // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒推理直接使用 onnxruntime
+    // 不再依赖 xyz.rementia:openwakeword —— 其录音侧把 PCM 归一化到 [-1,1]，
+    // 与 mel 模型要求的 int16 数值范围不符，导致置信度恒定、永不唤醒。
     implementation(libs.onnxruntime.android)
     // $XBH_AI_PATCH_END wake-engine-openwakeword
 

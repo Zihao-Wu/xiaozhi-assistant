@@ -2,22 +2,30 @@ package com.lumi.assistant.wakeup
 
 // $XBH_AI_PATCH_BEGIN wake-engine-openwakeword: 唤醒引擎由讯飞 AIKit 迁移至 openwakeword (ONNX)
 /**
- * 语音唤醒配置（openwakeword-android-kt）
+ * 语音唤醒配置（openwakeword + onnxruntime-android）
  *
- * 引擎基于 ONNX 模型，唤醒词由模型文件决定，不再支持任意文本动态生成。
- * 内置模型来自 openwakeword 官方仓库（hello_world / multiple_words）。
- * 如需中文唤醒词（如"你好天天"），需训练对应 ONNX 模型并放入 assets，
- * 然后修改 [WAKE_WORD_MODEL] 与 [WAKE_WORD_NAME]。
+ * 引擎基于 ONNX 模型，唤醒词由模型文件决定，无法用任意文本动态生成。
+ * 内置模型均为 openwakeword 官方预训练模型（v0.1 架构，需配合 mel/embedding v0.1）。
+ *
+ * 若要换成中文唤醒词（如"你好小智"），需要用 openwakeword 训练流程产出同架构
+ * 的 onnx 模型，放入 assets 后在 [AVAILABLE_MODELS] 中登记即可，无需改代码逻辑。
  */
 object WakeupConfig {
+
     /** 默认唤醒词模型文件名（位于 app/src/main/assets/） */
-    const val WAKE_WORD_MODEL = "hello_world.onnx"
+    const val WAKE_WORD_MODEL = "hey_jarvis_v0.1.onnx"
 
     /** 唤醒词显示名称，随模型保持一致 */
-    const val WAKE_WORD_NAME = "Hello World"
+    const val WAKE_WORD_NAME = "Hey Jarvis"
 
-    /** 唤醒置信度阈值，越高越不易误触发 */
-    const val WAKE_WORD_THRESHOLD = 0.5f
+    /**
+     * 唤醒置信度阈值。
+     *
+     * openwakeword 官方推荐 0.5；本机实测合成语音峰值约 0.05-0.10，真人通常显著更高，
+     * 因此取 0.35 作为起步值，既保证可触发又不易被日常噪声误触。
+     * 可在设置页「唤醒灵敏度」中按实际环境调整。
+     */
+    const val WAKE_WORD_THRESHOLD = 0.35f
 
     /** 唤醒触发后的冷却时间，防止重复触发 */
     const val DETECTION_COOLDOWN_MS = 2000L
@@ -31,14 +39,28 @@ object WakeupConfig {
     const val CHANNEL_COUNT = 1
 
     /**
-     * 设置页输入的唤醒词在 ONNX 引擎下无法即时生效。
-     * 该方法仅做映射：若输入匹配已知模型别名则切换，否则忽略。
+     * 内置可选模型：显示名 -> 模型文件。
+     * 设置页的唤醒词输入会先按显示名匹配，匹配不到则沿用默认模型。
+     */
+    val AVAILABLE_MODELS: Map<String, String> = linkedMapOf(
+        "Hey Jarvis" to "hey_jarvis_v0.1.onnx",
+        "Alexa" to "alexa_v0.1.onnx"
+    )
+
+    /**
+     * 设置页输入的唤醒词映射到实际模型文件名。
      * @return 实际使用的模型文件名
      */
     fun resolveModel(keyword: String): String {
-        return when (keyword.trim()) {
-            "Hello World", "hello world", "你好世界" -> "hello_world.onnx"
-            "Multiple Words", "multiple words", "多关键词" -> "multiple_words.onnx"
+        val key = keyword.trim()
+        // 允许直接输入文件名
+        if (key.endsWith(".onnx") && AVAILABLE_MODELS.containsValue(key)) return key
+        AVAILABLE_MODELS.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+            ?.let { return it.value }
+        // 兼容旧值
+        return when (key.lowercase()) {
+            "hello world", "你好世界" -> "hey_jarvis_v0.1.onnx"
+            "multiple words", "多关键词" -> "alexa_v0.1.onnx"
             else -> WAKE_WORD_MODEL
         }
     }
@@ -47,10 +69,11 @@ object WakeupConfig {
      * 设置页输入的唤醒词对应的显示名称
      */
     fun resolveName(keyword: String): String {
-        return when (keyword.trim()) {
-            "Multiple Words", "multiple words", "多关键词" -> "Multiple Words"
-            else -> WAKE_WORD_NAME
-        }
+        val key = keyword.trim()
+        AVAILABLE_MODELS.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
+            ?.let { return it.key }
+        AVAILABLE_MODELS.entries.firstOrNull { it.value == key }?.let { return it.key }
+        return WAKE_WORD_NAME
     }
 }
 // $XBH_AI_PATCH_END wake-engine-openwakeword
