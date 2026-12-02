@@ -67,6 +67,12 @@ fun VoiceBarComponent(
             statusText = "小智正在回答…"
             statusColor = speakingColor
         }
+        // PLAYING 但还没出声：服务端在处理/生成回复。
+        // 漏了这一档会落到 else，显示"说 xxx 唤醒我"，与中间角色的思考表情互相矛盾。
+        assistantState == AssistantState.PLAYING -> {
+            statusText = "小智正在想…"
+            statusColor = speakingColor
+        }
         isContinuousWaiting -> {
             statusText = "我在听，请继续说 · 还剩 ${continuousRemainSeconds} 秒"
             statusColor = listeningColor

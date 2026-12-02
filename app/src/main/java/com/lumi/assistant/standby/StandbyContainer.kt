@@ -8,7 +8,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,15 +42,15 @@ fun StandbyContainer(
             .background(Color.Black)
     ) {
         // 内容层：待机页面导航
-        // 语音助手激活时（RECORDING/PLAYING）背景模糊，避免与对话框内容重叠
+        //
+        // 原先在非 IDLE 状态下给整层加 24dp 模糊（避免与旧对话浮层重叠）。
+        // 现在对话内容只在底部语音栏，不再遮挡中间区域；而中间的角色表情
+        // 恰恰要在"说话/响应"时被看清，模糊掉就没意义了，因此移除。
+        // 顺带省掉老设备上每帧一次的高斯模糊开销。
         NavHost(
             navController = navController,
             startDestination = "clock",  // 默认显示时钟页
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(
-                    radius = if (state.currentState != AssistantState.IDLE) 24.dp else 0.dp
-                )
+            modifier = Modifier.fillMaxSize()
         ) {
             // 时钟页（第一版实现）
             composable("clock") {
@@ -64,7 +63,7 @@ fun StandbyContainer(
 
                 // 渲染页面内容
                 // 配合 StandbyPage.Content 移除接口默认参数（Compose Compiler bug 规避）
-                page.Content(Modifier)
+                page.Content(Modifier, state)
             }
 
             // 未来可添加更多待机页面...
