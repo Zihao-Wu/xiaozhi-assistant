@@ -34,14 +34,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 这里改成"窗口 + 自动滚动"：文字照常完整排版，视口只露出 [maxLines] 行。
  *
  * 服务端是**按句**下发的（tts.sentence 逐句到达，客户端拼成同一条消息），
- * 所以滚动必须区分两个阶段，否则会出现"滚到一半又跳回开头"：
+ * 所以滚动只有一条规则：**只往下跟，永不回头**。
  *
- * - [streaming] = true（还在出字）：只朝底部跟随，不回头。新句子不断把 maxValue 推大，
- *   视口就一路平滑跟着走；
- * - [streaming] = false（这条回复说完了）：先停在底部，停一会儿后回到顶部，
- *   再从头匀速滚一遍，让用户把整段话完整看一遍——只回放一次，然后静置在底部。
- *
- * 换了一轮新对话时通过 [resetKey] 回到顶部并重新开始。
+ * - [streaming] = true：新句子不断把 maxValue 推大，视口平滑跟着走；
+ * - [streaming] = false：把最后一句跟到底后就定格，不再移动
+ *   （不会回顶部重放，用户手动翻看也不会被拽回去）；
+ * - 只有 [resetKey] 变化——也就是换成另一条新消息——才回到顶部重新开始。
  */
 @Composable
 fun AutoScrollText(
@@ -53,8 +51,7 @@ fun AutoScrollText(
     fontWeight: FontWeight = FontWeight.Normal,
     maxLines: Int = 3,
     resetKey: Any? = null,
-    streaming: Boolean = false,
-    pauseMs: Long = 1400L
+    streaming: Boolean = false
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
@@ -67,22 +64,28 @@ fun AutoScrollText(
     }
 
     LaunchedEffect(resetKey) {
+        // 只有"换了一条新消息"（resetKey 变化）才回到顶部。
+        // 同一轮里无论生成中还是说完，都只朝底部跟随，绝不回头。
         scrollState.scrollTo(0)
-        var replayed = false
+        var settled = false
 
         while (true) {
             val live = liveState.value
-            // 生成中反应快一点，离手后放慢检查频率即可
-            delay(if (live) 200L else 1000L)
+            // 生成中反应快一点，结束后低频检查即可
+            delay(if (live) 200L else 600L)
+
+            // 这一轮已经收尾（说完 + 已跟到底）：不再移动，
+            // 用户手动往上翻也不用担心被拽回底部。
+            if (settled) continue
 
             val max = scrollState.maxValue
             if (max <= 0) continue                 // 一屏放得下，不滚
 
             val remaining = max - scrollState.value
             if (remaining > 2) {
-                // 有新内容在下面：跟上去。生成中跟得更快，避免一直落后于朗读进度。
+                // 有新内容在下面：跟上去。生成中跟得更快，避免落后于朗读进度。
                 val distanceDp = with(density) { remaining.toDp().value }
-                val speed = if (live) 55f else 30f
+                val speed = if (live) 55f else 40f
                 val duration = (distanceDp / speed * 1000f).toInt().coerceIn(240, 8000)
                 scrollState.animateScrollTo(
                     value = scrollState.maxValue,
@@ -91,14 +94,8 @@ fun AutoScrollText(
                 continue
             }
 
-            // 已经到底
-            if (live) continue                     // 还在出字：就停在底部等下一句，绝不回头
-            if (replayed) continue                 // 已经回放过了：静置在底部
-
-            // 说完了：停一下让人读完结尾，再回到顶部完整重放一遍
-            delay(pauseMs)
-            scrollState.animateScrollTo(0, animationSpec = tween(500))
-            replayed = true
+            // 到底了：还在出字就继续等下一句；不再出字就定格在这里
+            if (!live) settled = true
         }
     }
 
