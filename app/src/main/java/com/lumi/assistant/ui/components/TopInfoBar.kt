@@ -14,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumi.assistant.R
@@ -26,11 +25,14 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
 
 /**
- * 左上角信息条：时间 + 日期 + 天气，右上角放连接状态与设置入口。
+ * 顶部信息条：左侧时间+日期，右侧天气 / 连接状态 / 设置。
  *
- * 原先时间出现两次——顶部状态栏一个 18sp，画面中央又一个大时钟，
- * 既重复又把角色表情挤到边上。现在统一收敛到这里：
- * 时间降到 32sp 放在左上角，中间整块留给角色。
+ * 时间与天气放在同一行、同一字重级别：之前天气是一行 12sp 的小字挤在日期下面，
+ * 远看只能认出时间，天气等于没有。现在温度按时间同字号（30sp）排，
+ * 一眼扫过去就能同时读到"几点"和"多少度"。
+ *
+ * 这里不再自己加状态栏内边距——应用是全屏的，状态栏已经隐藏，
+ * 再加一份 inset 会在顶部留出一条谁也用不上的空白。
  */
 @Composable
 fun TopInfoBar(
@@ -52,15 +54,16 @@ fun TopInfoBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 22.dp, end = 10.dp, top = 8.dp),
+            .padding(start = 22.dp, end = 8.dp, top = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 左：时间 / 日期 / 天气
-        Column(modifier = Modifier.weight(1f)) {
+        // 左：时间（大字）+ 日期（小字，压在时间下方，不额外占一行宽度）
+        Column {
             Text(
                 text = currentTime,
-                fontSize = 32.sp,
+                fontSize = 30.sp,
+                lineHeight = 32.sp,
                 fontWeight = FontWeight.Light,
                 color = Color.White,
                 maxLines = 1,
@@ -68,62 +71,60 @@ fun TopInfoBar(
             )
             Text(
                 text = getCurrentDate(),
-                fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.5f),
+                maxLines = 1
             )
-            Spacer(Modifier.height(6.dp))
-            CompactWeatherLine(weatherState)
         }
 
-        // 右：连接状态 + 设置
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(end = 8.dp, top = 8.dp)
-            ) {
-                StatusDot(active = internetConnected, label = "网络")
-                StatusDot(active = serverConnected, label = "服务")
-            }
+        // 右：天气 + 连接圆点 + 设置
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BigWeather(weatherState)
+
+            Spacer(Modifier.width(10.dp))
+
+            // 单点表达整体链路：两个都通=绿，只有一个=橙，全断=灰
+            StatusDot(
+                internetConnected = internetConnected,
+                serverConnected = serverConnected
+            )
+
             Icon(
                 imageVector = Icons.Filled.Settings,
                 contentDescription = "设置",
                 tint = Color.White.copy(alpha = 0.55f),
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clickable { onNavigateToSettings() }
-                    .padding(10.dp)
+                    .padding(12.dp)
             )
         }
     }
 }
 
-/** 小型连接状态圆点：亮=已连通，暗=断开 */
+/** 连接状态圆点：绿=都通，橙=部分通，灰=都断 */
 @Composable
-private fun StatusDot(active: Boolean, label: String) {
+private fun StatusDot(internetConnected: Boolean, serverConnected: Boolean) {
+    val color = when {
+        internetConnected && serverConnected -> Color(0xFF4ADE80)
+        internetConnected || serverConnected -> Color(0xFFFFA94D)
+        else -> Color(0xFF6B7280)
+    }
     Box(
         modifier = Modifier
             .size(7.dp)
-            .background(
-                color = if (active) Color(0xFF4ADE80) else Color(0xFF6B7280),
-                shape = CircleShape
-            )
+            .background(color = color, shape = CircleShape)
     )
 }
 
 /**
- * 一行式天气：图标 + 温度 + 描述。
+ * 大号天气：图标 + 温度（与时间同字号）+ 描述。
  *
- * 不用 [WeatherDisplay]：那个是"图标在上、温度在下"的竖排大块，
- * 塞进左上角会把时间挤掉。这里只保留一行紧凑信息。
+ * 温度是主体，所以按 30sp 排；描述降为 12sp 跟在温度后面，
+ * 既不抢视觉重心，也不用挤到下一行。
  */
 @Composable
-private fun CompactWeatherLine(weatherState: WeatherState) {
+private fun BigWeather(weatherState: WeatherState) {
     val context = LocalContext.current
 
     val weather = when (weatherState) {
@@ -152,15 +153,16 @@ private fun CompactWeatherLine(weatherState: WeatherState) {
         Icon(
             painter = painterResource(id = iconRes),
             contentDescription = weather.description,
-            tint = Color.White.copy(alpha = 0.8f),
-            modifier = Modifier.size(15.dp)
+            tint = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(26.dp)
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = weather.temperature,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 30.sp,
+            lineHeight = 32.sp,
+            fontWeight = FontWeight.Light,
+            color = Color.White.copy(alpha = 0.95f),
             maxLines = 1
         )
         Spacer(Modifier.width(5.dp))
@@ -168,8 +170,7 @@ private fun CompactWeatherLine(weatherState: WeatherState) {
             text = weather.description,
             fontSize = 12.sp,
             color = Color.White.copy(alpha = 0.55f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 1
         )
     }
 }

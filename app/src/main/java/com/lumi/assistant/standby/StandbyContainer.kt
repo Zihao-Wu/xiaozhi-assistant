@@ -85,15 +85,16 @@ fun StandbyContainer(
             }
         }
 
-        // 左上角：时间 / 日期 / 天气；右上角：连接状态 + 设置
+        // 左上角：时间 / 日期；右上角：天气 / 连接状态 / 设置
+        //
+        // 这里刻意不加 status bar 的 inset padding：应用以 windowFullscreen 方式全屏运行，
+        // 状态栏已经隐藏，再按 inset 预留一次就会在顶部留出一条空白（用户看到的就是"顶上还有空间"）。
         TopInfoBar(
             weatherState = weatherState,
             internetConnected = state.healthCheck.internetConnected,
             serverConnected = state.healthCheck.serverReachable,
             onNavigateToSettings = onNavigateToSettings,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
+            modifier = Modifier.align(Alignment.TopStart)
         )
 
         // 绑定引导

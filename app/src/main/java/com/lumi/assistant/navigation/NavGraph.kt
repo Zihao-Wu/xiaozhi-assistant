@@ -70,6 +70,8 @@ fun LumiNavGraph(
             ChatScreen(
                 state = state,
                 onSend = viewModel::sendChatText,
+                onVoiceStart = viewModel::startPushToTalk,
+                onVoiceStop = viewModel::stopPushToTalk,
                 onReconnect = viewModel::retryActivation,
                 onBack = { navController.popBackStack() },
                 onClear = viewModel::clearMessages

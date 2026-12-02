@@ -23,6 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.compose.rememberNavController
 import com.lumi.assistant.navigation.LumiNavGraph
@@ -109,18 +111,9 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // 启用边到边显示 (Edge-to-Edge)
+        // 启用边到边 + 真正全屏（隐藏状态栏与导航栏）
         enableEdgeToEdge()
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-
-        // 启用沉浸式全屏模式 (使用兼容性API)
-        WindowCompat.getInsetsController(window, window.decorView)?.apply {
-            // 隐藏系统状态栏和导航栏
-            hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-            hide(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
-            // 允许用户从边缘滑动呼出系统栏
-            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        applyImmersiveFullscreen()
 
         setContent {
             LumiassistantTheme {
@@ -163,6 +156,43 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenOffReceiver) }
         super.onDestroy()
+    }
+
+    /**
+     * 窗口重新拿到焦点时再次隐藏系统栏。
+     *
+     * 只设一次是不够的：弹权限框、切后台、系统弹窗之后状态栏会自己回来，
+     * 顶部的 status bar 区域就会露出来（用户看到的是"上面还有一块空"）。
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveFullscreen()
+    }
+
+    /**
+     * 沉浸式全屏：隐藏状态栏 + 导航栏，并允许用户从边缘滑动临时呼出。
+     *
+     * 两条路径都设：WindowInsetsController（API 30+ 生效）与 systemUiVisibility
+     * （Android 6~10 生效，且 IMMERSIVE_STICKY 才能在切回前台后自动保持隐藏）。
+     */
+    private fun applyImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        WindowCompat.getInsetsController(window, window.decorView)?.apply {
+            hide(WindowInsetsCompat.Type.statusBars())
+            hide(WindowInsetsCompat.Type.navigationBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            )
     }
 
     /**

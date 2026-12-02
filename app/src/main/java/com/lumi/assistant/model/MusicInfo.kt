@@ -14,7 +14,14 @@ data class MusicInfo(
     val artist: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val isPlaying: Boolean = true
+    val isPlaying: Boolean = true,
+    /**
+     * 当前这句歌词。
+     *
+     * 协议本身不下发歌词，这里取自播放期间服务端下发的文本句子（每句一行），
+     * 拿不到就留空，卡片不显示歌词行——不硬编造内容。
+     */
+    val lyric: String = ""
 ) {
     /** 总时长已知时才画确定进度，否则用不确定动画 */
     val hasDuration: Boolean get() = durationMs > 0L

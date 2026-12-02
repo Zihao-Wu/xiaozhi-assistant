@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumi.assistant.model.Message
+import com.lumi.assistant.ui.components.AutoScrollText
 import com.lumi.assistant.viewmodel.AssistantState
 
 /**
@@ -82,14 +83,15 @@ fun VoiceBarComponent(
         }
     }
 
-    // 录音时用波形占位，其余时候展示最近两轮对话
-    val recent = messages.takeLast(2)
-    val showMessages = !isRecording && recent.isNotEmpty()
+    // 录音时用波形占位，其余时候展示最近一轮对话
+    val lastUser = messages.lastOrNull { it.isFromUser && !it.isSystem }
+    val lastAi = messages.lastOrNull { !it.isFromUser && !it.isSystem }
+    val showMessages = !isRecording && (lastUser != null || lastAi != null)
 
     Surface(
         modifier = modifier
-            // 有对话内容时给足高度（两条各三行），空态时收紧，避免一大块空白
-            .heightIn(min = if (showMessages) 110.dp else 72.dp)
+            // 有对话内容时给足高度（状态行 + 一行提问 + 三行回答），空态时收紧
+            .heightIn(min = if (showMessages) 138.dp else 72.dp)
             .clickable { onTap() },
         shape = RoundedCornerShape(20.dp),
         color = Color.White.copy(alpha = 0.08f),
@@ -145,25 +147,31 @@ fun VoiceBarComponent(
                 )
             }
 
-            // 最近两轮对话：用户浅灰、小智纯白。各给三行，
-            // 小智一次会连说两三句，只给两行会停在"……"看不到结论。
+            // 最近一轮对话：用户一行浅灰，小智的回答给三行窗口并自动滚动。
+            // 长文/读步骤时不再被省略号截断，用户能跟着滚下来的文字读完。
             if (showMessages) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    recent.forEach { msg ->
+                    lastUser?.let { msg ->
                         Text(
-                            text = if (msg.isFromUser) "你：${msg.content}" else msg.content,
+                            text = "你：${msg.content}",
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            color = Color.White.copy(alpha = 0.5f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    lastAi?.let { msg ->
+                        AutoScrollText(
+                            text = msg.content,
                             fontSize = 16.sp,
                             lineHeight = 23.sp,
-                            color = if (msg.isFromUser) {
-                                Color.White.copy(alpha = 0.55f)
-                            } else {
-                                Color.White.copy(alpha = 0.95f)
-                            },
+                            color = Color.White.copy(alpha = 0.95f),
                             maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
+                            resetKey = msg.id
                         )
                     }
                 }

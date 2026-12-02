@@ -100,6 +100,13 @@ class VoiceAssistantViewModel @Inject constructor(
 
     private var isContinuousWaiting = false        // 是否处于"对话后等待用户继续说"的窗口
     private var sendAudioEnabled = true            // 连续等待期间暂停向服务端推流
+    /**
+     * 按住说话（对话页的长按录音）。
+     *
+     * 与唤醒/连续对话最大的区别是**没有 VAD 自动停止**：手指松开才算说完，
+     * 中间停顿多久都不该被判定为"说完了"。因此 VAD 分支要跳过这个模式。
+     */
+    private var pushToTalkMode = false
     private val continuousHandler = Handler(Looper.getMainLooper())
     private var continuousTimeoutRunnable: Runnable? = null
     private var continuousTickRunnable: Runnable? = null   // 倒计时刷新，供界面显示剩余秒数
@@ -122,6 +129,7 @@ class VoiceAssistantViewModel @Inject constructor(
     // 至少有"已播放 mm:ss"和封面，比只显示"小智正在回答…"清楚。
     private var musicTitle: String? = null
     private var musicArtist: String = ""
+    private var musicLyric: String = ""     // 当前歌词行（取自播放期间下发的句子）
     private var musicTickerRunnable: Runnable? = null
     private val MUSIC_TICK_MS = 500L
 
@@ -220,6 +228,9 @@ class VoiceAssistantViewModel @Inject constructor(
                 _state.update { it.copy(isConnected = connected) }
                 if (connected) {
                     audioPlayer.start()
+                    // 连接结果作为一条普通消息进对话列表：以前是钉在页面顶部的状态条，
+                    // 连上以后还一直占着一行，显得上面被"堵"住了。
+                    addSystemMessage("已连接小智云端")
                     // 重连成功后若处于待机且唤醒监听没在跑（断线归位时被停掉了），补启一次
                     if (_state.value.currentState == AssistantState.IDLE &&
                         !_state.value.isWakeupListening && !_state.value.isRecording
@@ -230,6 +241,7 @@ class VoiceAssistantViewModel @Inject constructor(
                 } else {
                     audioPlayer.stop()
                     cancelPlaybackWatchdog()
+                    addSystemMessage("与小智云端的连接已断开")
                     // 断线时若还停留在 PLAYING/RECORDING，直接归位 IDLE。
                     // 这两个状态都靠服务端事件驱动退出，断线后再也收不到事件，
                     // 会永久卡住且唤醒监听不会重启 —— 表现为"怎么喊都没反应"。
@@ -395,6 +407,8 @@ class VoiceAssistantViewModel @Inject constructor(
                     appendAiText(text)
                     // 放音乐时服务端会先播报一句"为你播放《xxx》"，从这里认曲目
                     detectMusicFromText(text)
+                    // 播放期间下发的句子当作当前歌词行
+                    updateMusicLyricFromSentence(text)
                 }
             }
         }
@@ -467,7 +481,9 @@ class VoiceAssistantViewModel @Inject constructor(
     private fun updateWaveform(volume: Int) {
         // 🔑 关键：VAD 静音停止只在 RECORDING 状态执行；连续等待/IDLE 状态仅更新波形
         // 用显式布尔条件替代 early-return，让连续等待也能照常走波形更新
-        val doVad = _state.value.currentState == AssistantState.RECORDING && !isContinuousWaiting
+        // 按住说话模式下不跑 VAD：松手才结束，中途停顿不能自动截断。
+        val doVad = _state.value.currentState == AssistantState.RECORDING &&
+            !isContinuousWaiting && !pushToTalkMode
         if (!doVad && !isContinuousWaiting) {
             // 非录音、非连续等待：完全跳过
             return
@@ -719,6 +735,17 @@ class VoiceAssistantViewModel @Inject constructor(
         _state.update { it.copy(messages = it.messages + message) }
     }
 
+    /**
+     * 追加一条系统提示（连接/断开/麦克风异常）。
+     *
+     * 连续重连会反复触发状态回调，同一条提示只保留最近一条，避免刷屏。
+     */
+    private fun addSystemMessage(text: String) {
+        val last = _state.value.messages.lastOrNull()
+        if (last != null && last.isSystem && last.content == text) return
+        addMessage(Message(content = text, isFromUser = false, isSystem = true))
+    }
+
     /** 当前正在生成的 AI 消息 id，null 表示下一条片段开新气泡 */
     private var aiMessageId: Long? = null
     private val aiTextBuffer = StringBuilder()
@@ -790,12 +817,29 @@ class VoiceAssistantViewModel @Inject constructor(
     private fun startMusic(title: String, artist: String) {
         musicTitle = title
         musicArtist = artist
+        musicLyric = ""
 
         // 已经在走：只更新曲目名，重启 ticker 会重复调度
         if (musicTickerRunnable != null) return
 
         audioPlayer.resetPlayedProgress()
         startMusicTicker()
+    }
+
+    /**
+     * 把播放期间下发的一句文本当作歌词。
+     *
+     * 过滤掉"好的，为你播放《晴天》"这类说明句与过长的段落，
+     * 免得卡片上反复显示同一句介绍。拿不到歌词就保持空，卡片不硬造内容。
+     */
+    private fun updateMusicLyricFromSentence(text: String) {
+        if (musicTitle == null) return
+        if (_state.value.isRecording) return
+        val line = text.trim().replace("\n", " ")
+        if (line.isEmpty() || line.length > 40) return
+        if (line.contains("播放") || line.contains("为你") || line.contains("好的")) return
+        if (line.contains("《") || line.contains("<") || line.startsWith("%")) return
+        musicLyric = line
     }
 
     /**
@@ -820,7 +864,8 @@ class VoiceAssistantViewModel @Inject constructor(
                             title = title,
                             artist = musicArtist,
                             positionMs = audioPlayer.playedMs(),
-                            isPlaying = playing
+                            isPlaying = playing,
+                            lyric = musicLyric
                         )
                     )
                 }
@@ -837,6 +882,7 @@ class VoiceAssistantViewModel @Inject constructor(
         musicTickerRunnable = null
         musicTitle = null
         musicArtist = ""
+        musicLyric = ""
         if (_state.value.music != null) {
             _state.update { it.copy(music = null) }
         }
@@ -1234,6 +1280,99 @@ class VoiceAssistantViewModel @Inject constructor(
     }
 
     /**
+     * 按住说话：按下时调用。
+     *
+     * 与唤醒链路共用同一套录音/上行通道，区别只有两点：
+     * 1. 不跑 VAD——松手才算说完，中间停顿不能被当成结束；
+     * 2. 入口是对话页的麦克风按钮，因此不受唤醒词模型限制。
+     */
+    fun startPushToTalk() {
+        if (!_state.value.isConnected) {
+            Log.w(TAG, "未连接，忽略按住说话")
+            addSystemMessage("尚未连接小智云端，请检查网络后重试")
+            return
+        }
+        if (_state.value.isRecording) return
+
+        // 先在播就打断：否则旧音频会和新说的话叠在一起
+        if (_state.value.isSpeaking || _state.value.currentState == AssistantState.PLAYING) {
+            webSocketManager.sendAbort()
+            audioPlayer.clear()
+            cancelPlaybackWatchdog()
+            cancelAfterAudioCheck()
+            stopMusic()
+            _state.update { it.copy(isSpeaking = false) }
+        }
+
+        // 连续等待窗口开着时麦克风已经在录音，这里只切状态，不重复 start
+        if (isContinuousWaiting) {
+            cancelContinuousTimeout()
+            isContinuousWaiting = false
+        }
+        if (_state.value.isWakeupListening) {
+            stopWakeupListening()
+        }
+
+        pushToTalkMode = true
+        sendAudioEnabled = true
+        audioBuffer.clear()
+        ttsStopReceivedInRound = false
+        speechOnsetDetector.reset()
+
+        val alreadyRecording = ::audioRecorder.isInitialized && audioRecorder.isRecording()
+        if (!alreadyRecording && !audioRecorder.start(context)) {
+            pushToTalkMode = false
+            Log.e(TAG, "按住说话：麦克风启动失败")
+            addSystemMessage("麦克风不可用，请稍后重试")
+            backToIdleAndWakeup()
+            return
+        }
+
+        webSocketManager.sendListenStart()
+        _state.update {
+            it.copy(
+                isRecording = true,
+                recordingSeconds = 0f,
+                currentState = AssistantState.RECORDING,
+                isContinuousWaiting = false,
+                continuousRemainSeconds = 0,
+                isWakeupTriggered = true,
+                wakeupStatus = "正在录音..."
+            )
+        }
+        lastSoundTime = System.currentTimeMillis()
+        isSilent = false
+        playBeepLow()
+        Log.i(TAG, "🎤 [按住说话] 开始录音（无 VAD，松手结束）")
+    }
+
+    /** 按住说话：松手时调用，结束录音并把这一轮交给服务端 */
+    fun stopPushToTalk() {
+        pushToTalkMode = false
+
+        if (!_state.value.isRecording) return
+        vadCheckRunnable?.let { vadHandler.removeCallbacks(it) }
+
+        audioRecorder.stop()
+        webSocketManager.sendAudioEnd()
+        webSocketManager.sendListenStop()
+        clearWaveform()
+
+        _state.update { it.copy(isRecording = false, recordingSeconds = 0f) }
+        Log.i(TAG, "🎤 [按住说话] 松手，已发送语音")
+        playBufferedThenPlaying()
+    }
+
+    /** 很轻的提示音：按下时给一个"开始收音"的确认，不吵 */
+    private fun playBeepLow() {
+        try {
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_ACK, 60)
+        } catch (e: Exception) {
+            Log.w(TAG, "Play ack tone failed: ${e.message}")
+        }
+    }
+
+    /**
      * 设置提示音生成器
      */
     private fun setupToneGenerator() {
@@ -1334,65 +1473,73 @@ class VoiceAssistantViewModel @Inject constructor(
             clearWaveform()
 
             Log.i(TAG, "⏰ VAD检测到3秒静音，停止录音")
+            playBufferedThenPlaying()
+        }
+    }
 
-            // 检查是否有缓冲的AI音频
-            if (audioBuffer.isNotEmpty()) {
-                val bufferedCount = audioBuffer.size
-                Log.i(TAG, "▶️ [RECORDING → PLAYING] 播放缓冲的${bufferedCount}块AI音频")
+    /**
+     * 一轮录音结束后的落点：把小智的回复播出去，然后等它说完再进连续对话窗口。
+     *
+     * VAD 自动停止与"按住说话"松手都走这里，保证两条路径的状态机一致。
+     */
+    private fun playBufferedThenPlaying() {
+        // 检查是否有缓冲的AI音频
+        if (audioBuffer.isNotEmpty()) {
+            val bufferedCount = audioBuffer.size
+            Log.i(TAG, "▶️ [RECORDING → PLAYING] 播放缓冲的${bufferedCount}块AI音频")
 
-                // 🔑 状态转换: RECORDING → PLAYING
-                _state.update {
-                    it.copy(
-                        isRecording = false,
-                        recordingSeconds = 0f,
-                        currentState = AssistantState.PLAYING,
-                        isSpeaking = true,
-                        wakeupStatus = "AI回复中..."
-                    )
-                }
-
-                // 播放所有缓冲的音频
-                audioBuffer.forEach { data ->
-                    audioPlayer.enqueue(data)
-                }
-                audioBuffer.clear()
-                Log.i(TAG, "🗑️ 清空音频缓冲区")
-
-                // tts start 通常早于录音结束到达（那时 isRecording=true 会被跳过），
-                // 真正进入 PLAYING 后再补一次打断监听
-                ensureBargeInListening()
-
-                // 关键：若本轮 tts stop 在录音期间就已到达，播放完不会再有事件回调，
-                // 这里按缓冲块数估算播放时长（每块 60ms）后主动转出，避免永久卡在 PLAYING。
-                val watchdogMs = if (ttsStopReceivedInRound) {
-                    val estimated = bufferedCount * 60L + 2500L
-                    Log.w(TAG, "⚠️ tts stop 已先期到达，播放结束后主动转出（约${estimated}ms）")
-                    estimated
-                } else {
-                    PLAYING_WATCHDOG_MS
-                }
-                startPlaybackWatchdog(watchdogMs)
-            } else if (ttsStopReceivedInRound) {
-                // 服务端已经结束本轮且没有音频可播（空回复），直接进等待窗口
-                Log.i(TAG, "⚠️ tts 已结束且无音频可播，进入连续对话等待窗口")
-                enterContinuousConversationWindow()
-            } else {
-                // 服务端还在生成回复（音频尚未到达）。此时绝不能直接进连续对话窗口：
-                // 那样 20 秒倒计时会与 AI 播报重叠，用户看到"我在听 N 秒"会以为设备没回答。
-                // 先切到 PLAYING 等音频，播完（tts stop + 队列排空）才开始倒计时。
-                Log.i(TAG, "⏳ 暂无缓冲音频，切到 PLAYING 等待小智回复")
-                _state.update {
-                    it.copy(
-                        isRecording = false,
-                        recordingSeconds = 0f,
-                        currentState = AssistantState.PLAYING,
-                        isSpeaking = false,
-                        wakeupStatus = "等待小智回答..."
-                    )
-                }
-                ensureBargeInListening()
-                startPlaybackWatchdog(PLAYING_ROUND_WATCHDOG_MS)
+            // 🔑 状态转换: RECORDING → PLAYING
+            _state.update {
+                it.copy(
+                    isRecording = false,
+                    recordingSeconds = 0f,
+                    currentState = AssistantState.PLAYING,
+                    isSpeaking = true,
+                    wakeupStatus = "AI回复中..."
+                )
             }
+
+            // 播放所有缓冲的音频
+            audioBuffer.forEach { data ->
+                audioPlayer.enqueue(data)
+            }
+            audioBuffer.clear()
+            Log.i(TAG, "🗑️ 清空音频缓冲区")
+
+            // tts start 通常早于录音结束到达（那时 isRecording=true 会被跳过），
+            // 真正进入 PLAYING 后再补一次打断监听
+            ensureBargeInListening()
+
+            // 关键：若本轮 tts stop 在录音期间就已到达，播放完不会再有事件回调，
+            // 这里按缓冲块数估算播放时长（每块 60ms）后主动转出，避免永久卡在 PLAYING。
+            val watchdogMs = if (ttsStopReceivedInRound) {
+                val estimated = bufferedCount * 60L + 2500L
+                Log.w(TAG, "⚠️ tts stop 已先期到达，播放结束后主动转出（约${estimated}ms）")
+                estimated
+            } else {
+                PLAYING_WATCHDOG_MS
+            }
+            startPlaybackWatchdog(watchdogMs)
+        } else if (ttsStopReceivedInRound) {
+            // 服务端已经结束本轮且没有音频可播（空回复），直接进等待窗口
+            Log.i(TAG, "⚠️ tts 已结束且无音频可播，进入连续对话等待窗口")
+            enterContinuousConversationWindow()
+        } else {
+            // 服务端还在生成回复（音频尚未到达）。此时绝不能直接进连续对话窗口：
+            // 那样 20 秒倒计时会与 AI 播报重叠，用户看到"我在听 N 秒"会以为设备没回答。
+            // 先切到 PLAYING 等音频，播完（tts stop + 队列排空）才开始倒计时。
+            Log.i(TAG, "⏳ 暂无缓冲音频，切到 PLAYING 等待小智回复")
+            _state.update {
+                it.copy(
+                    isRecording = false,
+                    recordingSeconds = 0f,
+                    currentState = AssistantState.PLAYING,
+                    isSpeaking = false,
+                    wakeupStatus = "等待小智回答..."
+                )
+            }
+            ensureBargeInListening()
+            startPlaybackWatchdog(PLAYING_ROUND_WATCHDOG_MS)
         }
     }
 
@@ -1422,6 +1569,7 @@ class VoiceAssistantViewModel @Inject constructor(
         cancelContinuousTimeout()
         cancelPlaybackWatchdog()
         cancelAfterAudioCheck()
+        pushToTalkMode = false
 
         // 一轮播报（含放音乐）已经结束，媒体卡片该收起来了
         stopMusic()
@@ -1556,6 +1704,7 @@ class VoiceAssistantViewModel @Inject constructor(
         cancelPlaybackWatchdog()
         cancelAfterAudioCheck()
         stopMusic()
+        pushToTalkMode = false
         _state.update {
             it.copy(
                 currentState = AssistantState.IDLE,

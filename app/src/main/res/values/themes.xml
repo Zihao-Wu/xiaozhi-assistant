@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Lumiassistant" parent="android:Theme.Material.Light.NoActionBar" />
+    <!--
+      windowFullscreen：从窗口层面就不给状态栏留位置。
+      只在代码里 hide() 是靠不住的——切后台、弹权限框后状态栏会回来，
+      顶部就会空出一条（用户看到的是"上面还有一块没铺满"）。
+      shortEdges：有刘海/挖孔的设备也让内容铺到边缘。
+    -->
+    <style name="Theme.Lumiassistant" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
 </resources>

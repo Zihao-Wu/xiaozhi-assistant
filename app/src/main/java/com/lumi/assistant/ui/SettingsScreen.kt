@@ -95,16 +95,16 @@ fun SettingsScreen(
                 onRetryActivation = onRetryActivation
             )
 
-            SettingsSection(title = "对话测试") {
+            SettingsSection(title = "与小智对话") {
                 Text(
-                    text = "用文本直接和小智对话，验证云端是否连通。不依赖唤醒和录音。",
+                    text = "直接和小智聊天：文字输入，或按住麦克风说话、松手发送。不依赖唤醒词。",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(
                     onClick = onOpenChat,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("打开对话测试")
+                    Text("打开对话")
                 }
             }
 

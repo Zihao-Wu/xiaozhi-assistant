@@ -34,18 +34,18 @@ fun IdleModeContent(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        // 底部要同时容纳"对话区（最多两轮）"和可能出现的音乐卡片，
+        // 底部要同时容纳"对话区（状态行+一行提问+三行回答）"和可能出现的音乐卡片，
         // 所以留白按是否有音乐分档；角色尺寸取宽高较小值，任何屏幕都不会溢出。
         val hasMusic = assistantState.music != null
         val faceSize = min(
             maxWidth.value * 0.88f,
-            maxHeight.value * (if (hasMusic) 0.32f else 0.58f)
+            maxHeight.value * (if (hasMusic) 0.30f else 0.56f)
         )
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 64.dp, bottom = if (hasMusic) 268.dp else 205.dp),
+                .padding(top = 62.dp, bottom = if (hasMusic) 292.dp else 196.dp),
             contentAlignment = Alignment.Center
         ) {
             CompanionFace(

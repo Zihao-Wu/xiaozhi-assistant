@@ -77,6 +77,16 @@ fun MusicCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    // 歌词：服务端有下发就显示一行，放不下自动横向滚动
+                    if (music.lyric.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        MarqueeText(
+                            text = music.lyric,
+                            fontSize = 12.sp,
+                            color = accent.copy(alpha = 0.95f),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 Spacer(Modifier.width(10.dp))
