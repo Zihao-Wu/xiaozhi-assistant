@@ -12,6 +12,7 @@ import com.lumi.assistant.audio.AudioRecorder
 import com.lumi.assistant.audio.SpeechOnsetDetector
 import com.lumi.assistant.config.AppSettings
 import com.lumi.assistant.model.Message
+import com.lumi.assistant.model.MusicInfo
 import com.lumi.assistant.network.WebSocketManager
 import com.lumi.assistant.network.NetworkHealthChecker
 import com.lumi.assistant.network.HealthCheckResult
@@ -59,7 +60,14 @@ data class VoiceAssistantState(
     val isContinuousWaiting: Boolean = false,        // 连续对话等待窗口（麦克风在听，但没在录音）
     val continuousRemainSeconds: Int = 0,            // 等待窗口剩余秒数，用于界面倒计时
     val healthCheck: HealthCheckResult = HealthCheckResult(),  // 健康检测结果
-    val activation: ActivationState = ActivationState()
+    val activation: ActivationState = ActivationState(),
+    /**
+     * 当前正在播放的音乐。null 表示没在放音乐。
+     *
+     * 小智协议不下发曲目元数据，这里的信息是从服务端文本里解析出来的，
+     * 解析不到曲名时也会给出"正在播放"的占位卡片，至少有进度可看。
+     */
+    val music: MusicInfo? = null
 )
 
 @HiltViewModel
@@ -108,6 +116,27 @@ class VoiceAssistantViewModel @Inject constructor(
     private val PLAYING_ROUND_WATCHDOG_MS = 15_000L   // 等待服务端回复的上限，超时说明本轮没答复
     private var afterAudioRunnable: Runnable? = null   // tts stop 后等队列播完的轮询
     private var ttsStopReceivedInRound = false       // 本轮对话是否已收到 tts stop
+
+    // ===== 媒体（音乐）信息 =====
+    // 协议不带曲目元数据，只能从服务端文本里认歌名；认不到也照样出卡片，
+    // 至少有"已播放 mm:ss"和封面，比只显示"小智正在回答…"清楚。
+    private var musicTitle: String? = null
+    private var musicArtist: String = ""
+    private var musicTickerRunnable: Runnable? = null
+    private val MUSIC_TICK_MS = 500L
+
+    /** 曲名：《晴天》/<晴天>/【晴天】 */
+    private val musicTitleRegex = Regex("[《<【]([^》>】]{1,40})[》>】]")
+
+    /** 歌手：演唱：周杰伦 / 歌手 周杰伦 / by Jay */
+    private val musicArtistRegex =
+        Regex("(?:演唱|歌手|作者|by)\\s*[:：]?\\s*([^\\s，,。;；]{1,24})", RegexOption.IGNORE_CASE)
+
+    /** "播放"类动作词：避免把"我喜欢听音乐"这种普通回答误判成在放歌 */
+    private val musicActionRegex =
+        Regex("(播放|放一首|来一首|为你播放|给你放|放点|换一首|play|playing)", RegexOption.IGNORE_CASE)
+    private val musicNounRegex =
+        Regex("(音乐|歌曲|歌|专辑|电台|歌单|伴奏|song|music|track|album)", RegexOption.IGNORE_CASE)
 
     // 唤醒启动重试：录音器刚停止时麦克风尚未释放，唤醒引擎会拿不到麦克风，需要延迟重试
     private var wakeupRetryIndex = 0
@@ -321,6 +350,8 @@ class VoiceAssistantViewModel @Inject constructor(
                     // llm 事件多为表情/片段，真正的回复文本走 tts.sentence，
                     // 统一交给 appendAiText 累积，避免一条回复被拆成多个气泡
                     appendAiText(text)
+                    // 有些模型的"正在播放《xxx》"只出现在 llm 文本里，这里也认一次
+                    if (!text.trim().startsWith("%")) detectMusicFromText(text)
                 }
             }
         }
@@ -362,6 +393,8 @@ class VoiceAssistantViewModel @Inject constructor(
             if (visible.isNotEmpty() && !visible.startsWith("%")) {
                 mainHandler.post {
                     appendAiText(text)
+                    // 放音乐时服务端会先播报一句"为你播放《xxx》"，从这里认曲目
+                    detectMusicFromText(text)
                 }
             }
         }
@@ -722,6 +755,93 @@ class VoiceAssistantViewModel @Inject constructor(
         }
     }
 
+    // ===== 音乐卡片 =====
+
+    /**
+     * 从服务端下发的句子/回复里认曲目。
+     *
+     * 判据比较保守：必须"有播放动作词 + 音乐名词"，或者文本里出现《》书名号，
+     * 否则「我喜欢听音乐」这类普通聊天也会被当成在放歌。
+     */
+    private fun detectMusicFromText(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+
+        val title = musicTitleRegex.find(t)?.groupValues?.get(1)?.trim()
+        val hasAction = musicActionRegex.containsMatchIn(t) && musicNounRegex.containsMatchIn(t)
+
+        if (title.isNullOrBlank() && !hasAction) return
+
+        val artist = musicArtistRegex.find(t)?.groupValues?.get(1)?.trim().orEmpty()
+
+        if (title.isNullOrBlank()) {
+            // 只说了"播放音乐"没给曲名：先出卡片，等后续句子补上歌名
+            if (musicTitle == null) {
+                Log.i(TAG, "🎵 识别到音乐播放（暂无曲名）: $t")
+                startMusic("正在播放", "")
+            }
+            return
+        }
+
+        Log.i(TAG, "🎵 识别到曲目: 《$title》${if (artist.isNotBlank()) " - $artist" else ""}")
+        startMusic(title, artist)
+    }
+
+    private fun startMusic(title: String, artist: String) {
+        musicTitle = title
+        musicArtist = artist
+
+        // 已经在走：只更新曲目名，重启 ticker 会重复调度
+        if (musicTickerRunnable != null) return
+
+        audioPlayer.resetPlayedProgress()
+        startMusicTicker()
+    }
+
+    /**
+     * 每 500ms 把真实播放位置推给界面，进度条才不会一顿一顿。
+     *
+     * 这里**不**根据"队列空了"去收卡片：服务端放歌时句间会有停顿，
+     * 一停顿就收卡片会让媒体卡反复闪现。收卡片统一由
+     * [enterContinuousConversationWindow] / [backToIdleAndWakeup] / 打断三处负责。
+     */
+    private fun startMusicTicker() {
+        val runnable = object : Runnable {
+            override fun run() {
+                val title = musicTitle
+                if (title == null) {
+                    musicTickerRunnable = null
+                    return
+                }
+                val playing = audioPlayer.isSpeakingNow()
+                _state.update {
+                    it.copy(
+                        music = MusicInfo(
+                            title = title,
+                            artist = musicArtist,
+                            positionMs = audioPlayer.playedMs(),
+                            isPlaying = playing
+                        )
+                    )
+                }
+                mainHandler.postDelayed(this, MUSIC_TICK_MS)
+            }
+        }
+        musicTickerRunnable = runnable
+        mainHandler.post(runnable)
+    }
+
+    /** 停止并收起音乐卡片（打断、回到待机、播放结束时调用） */
+    private fun stopMusic() {
+        musicTickerRunnable?.let { mainHandler.removeCallbacks(it) }
+        musicTickerRunnable = null
+        musicTitle = null
+        musicArtist = ""
+        if (_state.value.music != null) {
+            _state.update { it.copy(music = null) }
+        }
+    }
+
     /** 判断片段是否只有表情/符号，没有实际文字 */
     private fun isEmojiOnly(text: String): Boolean =
         text.none { ch -> ch.isLetterOrDigit() || ch.code in 0x4E00..0x9FFF }
@@ -1016,6 +1136,8 @@ class VoiceAssistantViewModel @Inject constructor(
                 webSocketManager.sendAbort()
                 audioPlayer.clear()
                 cancelPlaybackWatchdog()
+                // 用户开口就是要说话，媒体卡片必须收掉（否则歌名进度还挂在屏幕上）
+                stopMusic()
                 _state.update { it.copy(isSpeaking = false) }
                 Log.i(TAG, "🛑 开始录音前中止残留播报")
             }
@@ -1301,6 +1423,9 @@ class VoiceAssistantViewModel @Inject constructor(
         cancelPlaybackWatchdog()
         cancelAfterAudioCheck()
 
+        // 一轮播报（含放音乐）已经结束，媒体卡片该收起来了
+        stopMusic()
+
         if (!_state.value.isConnected) {
             Log.w(TAG, "未连接，跳过连续对话窗口，直接回未唤醒")
             backToIdleAndWakeup()
@@ -1430,6 +1555,7 @@ class VoiceAssistantViewModel @Inject constructor(
     private fun backToIdleAndWakeup() {
         cancelPlaybackWatchdog()
         cancelAfterAudioCheck()
+        stopMusic()
         _state.update {
             it.copy(
                 currentState = AssistantState.IDLE,
@@ -1562,6 +1688,9 @@ class VoiceAssistantViewModel @Inject constructor(
         super.onCleared()
         activationJob?.cancel()
         mainHandler.removeCallbacks(activationRunnable)
+        // 媒体卡片的 500ms ticker 必须停掉，否则 ViewModel 已销毁仍在发消息
+        musicTickerRunnable?.let { mainHandler.removeCallbacks(it) }
+        musicTickerRunnable = null
         disconnect()
         wakeupManager.release()
         toneGenerator?.release()

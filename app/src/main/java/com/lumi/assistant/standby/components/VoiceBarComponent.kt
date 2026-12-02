@@ -1,6 +1,7 @@
 package com.lumi.assistant.standby.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,28 +12,26 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumi.assistant.model.Message
-import com.lumi.assistant.ui.components.WaveformVisualization
 import com.lumi.assistant.viewmodel.AssistantState
 
 /**
- * 语音栏组件。
+ * 底部对话区。
  *
- * 设计目标：任何时候用户都能一眼看出设备处于哪个环节。
- * 原先只有一句固定的"轻点说话 · 或说 'xxx'"，分不清是"正在听"、"AI 在回答"
- * 还是"已经回到等唤醒"，用户说第二句话没反应时会认为是坏了。
+ * 设计目标：
+ * 1. 任何时候用户都能一眼看出设备处于哪个环节（等唤醒 / 在听 / 在想 / 在说 / 断线）；
+ * 2. 对话内容直接可读——原先字号 15sp 只给 2 行、状态行还限 1 行，
+ *    稍长一点的回复就被截断，用户只看到"小智正在回答…"。
  *
- * 状态优先级：
- * 1. 未连接          → 橙色，正在重连
- * 2. 录音中          → 绿色 + 波形，"我在听，请说…"
- * 3. 连续对话等待窗口 → 绿色，明确倒计时，"我在听，请继续说（还剩 N 秒）"
- * 4. AI 播报中       → 蓝色，"正在回答…"
- * 5. 其余            → 灰色，提示唤醒词与点击入口
+ * 状态优先级：未连接 > 录音中 > 播报中 > 思考中 > 连续等待 > 等唤醒
  */
 @Composable
 fun VoiceBarComponent(
@@ -54,6 +53,7 @@ fun VoiceBarComponent(
 
     val statusText: String
     val statusColor: Color
+    val listening = isRecording || isContinuousWaiting
     when {
         !isConnected -> {
             statusText = "未连接 · 正在重连…"
@@ -68,7 +68,6 @@ fun VoiceBarComponent(
             statusColor = speakingColor
         }
         // PLAYING 但还没出声：服务端在处理/生成回复。
-        // 漏了这一档会落到 else，显示"说 xxx 唤醒我"，与中间角色的思考表情互相矛盾。
         assistantState == AssistantState.PLAYING -> {
             statusText = "小智正在想…"
             statusColor = speakingColor
@@ -79,81 +78,141 @@ fun VoiceBarComponent(
         }
         else -> {
             statusText = "说 \"$wakeupKeyword\" 唤醒我 · 或轻点这里"
-            statusColor = Color.White.copy(alpha = 0.65f)
+            statusColor = Color.White.copy(alpha = 0.62f)
         }
     }
 
-    // 只有在不录音的时候才展示对话内容，录音时优先给波形留空间
-    val lastMessage = messages.lastOrNull()?.content.orEmpty()
-    val showMessage = !isRecording && lastMessage.isNotEmpty()
+    // 录音时用波形占位，其余时候展示最近两轮对话
+    val recent = messages.takeLast(2)
+    val showMessages = !isRecording && recent.isNotEmpty()
 
     Surface(
         modifier = modifier
-            .heightIn(min = 80.dp)
+            // 有对话内容时给足高度（两条各三行），空态时收紧，避免一大块空白
+            .heightIn(min = if (showMessages) 110.dp else 72.dp)
             .clickable { onTap() },
-        shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.1f),
-        border = if (isRecording || isContinuousWaiting) {
+        shape = RoundedCornerShape(20.dp),
+        color = Color.White.copy(alpha = 0.08f),
+        border = if (listening) {
             BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
         } else {
-            null
+            BorderStroke(1.dp, Color.White.copy(alpha = 0.06f))
         }
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // 录音中：波形铺满整个语音栏
-            if (isRecording) {
-                WaveformVisualization(
-                    waveformBars = waveformBars,
-                    modifier = Modifier.fillMaxWidth().height(80.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(
+                when {
+                    isRecording -> 10.dp
+                    showMessages -> 9.dp
+                    else -> 0.dp
+                }
+            )
+        ) {
+            // 状态行
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(
+                            color = if (listening) statusColor else statusColor.copy(alpha = 0.5f),
+                            shape = CircleShape
+                        )
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = statusText,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    color = statusColor,
+                    fontWeight = if (listening) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = if (isRecording) 8.dp else 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // 状态圆点：只有"在听"时做成实心高亮，便于远距离一眼识别
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(
-                                color = if (isRecording || isContinuousWaiting) {
-                                    statusColor
-                                } else {
-                                    statusColor.copy(alpha = 0.5f)
-                                },
-                                shape = CircleShape
-                            )
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = statusText,
-                        fontSize = 13.sp,
-                        color = statusColor,
-                        fontWeight = if (isRecording || isContinuousWaiting) {
-                            FontWeight.Medium
-                        } else {
-                            FontWeight.Normal
-                        },
-                        maxLines = 1,
-                        textAlign = TextAlign.Center
-                    )
-                }
+            if (isRecording) {
+                // 一排细波形铺满宽度，让"确实在收音"有可见反馈（原来只有一个静态圆点）
+                InlineWaveform(
+                    bars = waveformBars,
+                    color = statusColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                )
+            }
 
-                if (showMessage) {
-                    Text(
-                        text = lastMessage,
-                        fontSize = 15.sp,
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2
-                    )
+            // 最近两轮对话：用户浅灰、小智纯白。各给三行，
+            // 小智一次会连说两三句，只给两行会停在"……"看不到结论。
+            if (showMessages) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    recent.forEach { msg ->
+                        Text(
+                            text = if (msg.isFromUser) "你：${msg.content}" else msg.content,
+                            fontSize = 16.sp,
+                            lineHeight = 23.sp,
+                            color = if (msg.isFromUser) {
+                                Color.White.copy(alpha = 0.55f)
+                            } else {
+                                Color.White.copy(alpha = 0.95f)
+                            },
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+/**
+ * 内联波形：把 12 个采样值插值成 40 根细条铺满整宽。
+ *
+ * 之前用的是固定 4dp 宽 + 6dp 间距的 Row，栏体变宽后中间只剩一小撮，
+ * 看着像"一排省略号"。Canvas 直接按宽度均分，疏密跟着屏幕走。
+ */
+@Composable
+private fun InlineWaveform(
+    bars: List<Float>,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val source = rememberNonEmptyBars(bars)
+
+    Canvas(modifier = modifier) {
+        val count = 40
+        val cell = size.width / count
+        val barW = cell * 0.42f
+        val minH = 3f
+
+        for (i in 0 until count) {
+            // 两端向中间取源值，形成对称的声波形状
+            val pos = if (i < count / 2) {
+                (count / 2 - i) * source.size / (count / 2)
+            } else {
+                (i - count / 2) * source.size / (count / 2)
+            }
+            val amp = source[pos.coerceIn(0, source.lastIndex)].coerceIn(0f, 1f)
+            val h = minH + amp * (size.height - minH)
+            drawRoundRect(
+                color = color.copy(alpha = 0.30f + 0.55f * amp),
+                topLeft = Offset(cell * i + (cell - barW) / 2f, (size.height - h) / 2f),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberNonEmptyBars(bars: List<Float>): List<Float> =
+    androidx.compose.runtime.remember(bars) {
+        if (bars.isEmpty()) listOf(0f) else bars
+    }

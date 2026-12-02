@@ -31,6 +31,11 @@ class AudioPlayer {
     @Volatile
     private var lastEnqueueAt = 0L
 
+    // 已送进 AudioTrack 的采样数，用于媒体卡显示"已播放 mm:ss"。
+    // 服务端不告诉我们音频总时长，只能按实际播放的样本数算已播时长。
+    @Volatile
+    private var playedSamples = 0L
+
     fun start() {
         if (isPlaying) {
             Log.d(TAG, "Already playing, skip start")
@@ -170,6 +175,10 @@ class AudioPlayer {
             if (pcmBytes != null && pcmBytes.isNotEmpty()) {
                 // 写入 AudioTrack
                 val written = audioTrack?.write(pcmBytes, 0, pcmBytes.size) ?: -1
+                if (written > 0) {
+                    // 16bit 单声道：每样本 2 字节
+                    playedSamples += written / 2
+                }
                 Log.d(TAG, "Decoded ${opusData.size}B Opus -> ${pcmBytes.size}B PCM, written: $written")
 
                 if (written < 0) {
@@ -185,6 +194,14 @@ class AudioPlayer {
     }
 
     fun isPlaying(): Boolean = isPlaying
+
+    /** 本轮已播放时长（毫秒），按实际写进 AudioTrack 的样本数折算 */
+    fun playedMs(): Long = playedSamples * 1000L / SAMPLE_RATE
+
+    /** 新一轮播报开始时清零播放进度 */
+    fun resetPlayedProgress() {
+        playedSamples = 0L
+    }
 
     /**
      * 是否正在出声（扬声器有声音）。
