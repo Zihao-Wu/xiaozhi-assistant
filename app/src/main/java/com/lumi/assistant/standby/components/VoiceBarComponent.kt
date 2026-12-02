@@ -42,6 +42,7 @@ fun VoiceBarComponent(
     continuousRemainSeconds: Int,
     isSpeaking: Boolean,
     isConnected: Boolean,
+    isAiStreaming: Boolean,
     waveformBars: List<Float>,
     messages: List<Message>,
     wakeupKeyword: String,
@@ -171,7 +172,9 @@ fun VoiceBarComponent(
                             lineHeight = 23.sp,
                             color = Color.White.copy(alpha = 0.95f),
                             maxLines = 3,
-                            resetKey = msg.id
+                            resetKey = msg.id,
+                            // 还在出字时只跟随底部；说完了才回顶部完整重放一遍
+                            streaming = isAiStreaming
                         )
                     }
                 }

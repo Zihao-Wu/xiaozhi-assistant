@@ -86,6 +86,12 @@ class WebSocketManager(
     var onTtsStateChange: ((Boolean) -> Unit)? = null
     var onEmotionChange: ((String) -> Unit)? = null
     var onTtsSentence: ((String) -> Unit)? = null
+    /**
+     * 服务端告警（如文本太长发不出去）。
+     *
+     * 不回显的话，用户点了发送看不到任何反应，也不知道是网络问题还是被服务端拒了。
+     */
+    var onAlert: ((String) -> Unit)? = null
 
     /**
      * 重连次数耗尽后的回调。
@@ -368,6 +374,11 @@ class WebSocketManager(
             }
             "stt" -> {
                 onSttResult?.invoke(json.optString("text"))
+            }
+            "alert" -> {
+                // 服务端拒绝/报错：message 里通常写着原因，直接展示给用户
+                val message = json.optString("message")
+                if (message.isNotBlank()) onAlert?.invoke(message)
             }
             "llm" -> {
                 val llmText = json.optString("text")

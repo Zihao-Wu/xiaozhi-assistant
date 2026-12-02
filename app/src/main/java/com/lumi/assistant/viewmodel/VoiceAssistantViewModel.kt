@@ -67,7 +67,16 @@ data class VoiceAssistantState(
      * 小智协议不下发曲目元数据，这里的信息是从服务端文本里解析出来的，
      * 解析不到曲名时也会给出"正在播放"的占位卡片，至少有进度可看。
      */
-    val music: MusicInfo? = null
+    val music: MusicInfo? = null,
+    /**
+     * 小智这条回复是否还在往外出字。
+     *
+     * 服务端是**按句**下发（tts.sentence，客户端把每句拼进同一条消息），
+     * 所以一条回答的内容会在几秒里持续变长。界面据此决定：
+     * 生成中只跟随底部，不再"滚到底 → 跳回开头"，
+     * 否则用户会看到读到一半又被打回开头。
+     */
+    val isAiStreaming: Boolean = false
 )
 
 @HiltViewModel
@@ -230,7 +239,7 @@ class VoiceAssistantViewModel @Inject constructor(
                     audioPlayer.start()
                     // 连接结果作为一条普通消息进对话列表：以前是钉在页面顶部的状态条，
                     // 连上以后还一直占着一行，显得上面被"堵"住了。
-                    addSystemMessage("已连接小智云端")
+                    setConnectionMessage("已连接小智云端")
                     // 重连成功后若处于待机且唤醒监听没在跑（断线归位时被停掉了），补启一次
                     if (_state.value.currentState == AssistantState.IDLE &&
                         !_state.value.isWakeupListening && !_state.value.isRecording
@@ -241,7 +250,7 @@ class VoiceAssistantViewModel @Inject constructor(
                 } else {
                     audioPlayer.stop()
                     cancelPlaybackWatchdog()
-                    addSystemMessage("与小智云端的连接已断开")
+                    setConnectionMessage("与小智云端的连接已断开")
                     // 断线时若还停留在 PLAYING/RECORDING，直接归位 IDLE。
                     // 这两个状态都靠服务端事件驱动退出，断线后再也收不到事件，
                     // 会永久卡住且唤醒监听不会重启 —— 表现为"怎么喊都没反应"。
@@ -398,8 +407,7 @@ class VoiceAssistantViewModel @Inject constructor(
             }
         }
 
-        webSocketManager.onTtsSentence = { text ->
-            // 服务端会把工具调用（如 "% get_random_jokes..."）当作句子下发，
+        webSocketManager.onTtsSentence = { text ->            // 服务端会把工具调用（如 "% get_random_jokes..."）当作句子下发，
             // 直接显示出来用户只会看到一串代码。这类以 % 开头的句子只用于内部调度，不展示。
             val visible = text.trim()
             if (visible.isNotEmpty() && !visible.startsWith("%")) {
@@ -410,6 +418,21 @@ class VoiceAssistantViewModel @Inject constructor(
                     // 播放期间下发的句子当作当前歌词行
                     updateMusicLyricFromSentence(text)
                 }
+            }
+        }
+
+        // 服务端告警回显：文本对话走的是 listen/detect 通道，服务端只接受短句，
+        // 长文本会被直接拒掉（"Detect is only for wake words..."）。
+        // 不回显的话用户只会看到"发了没反应"。
+        webSocketManager.onAlert = { message ->
+            mainHandler.post {
+                Log.w(TAG, "⚠️ 服务端告警: $message")
+                val friendly = if (message.contains("long texts", ignoreCase = true)) {
+                    "服务端只接受短句文本，长内容请用语音说（按住麦克风）。"
+                } else {
+                    message
+                }
+                addSystemMessage(friendly)
             }
         }
     }
@@ -746,6 +769,26 @@ class VoiceAssistantViewModel @Inject constructor(
         addMessage(Message(content = text, isFromUser = false, isSystem = true))
     }
 
+    /**
+     * 连接状态提示：只保留当前这一条。
+     *
+     * 网络抖动时服务端会反复连断，逐个追加会在对话里堆出一长串
+     * "已连接 / 已断开 / 已连接"，看着像出了大事。这里直接把旧的状态行替换掉。
+     */
+    private fun setConnectionMessage(text: String) {
+        _state.update { current ->
+            val kept = current.messages.filterNot { msg ->
+                msg.isSystem && (
+                    msg.content.startsWith("已连接小智云端") ||
+                        msg.content.startsWith("与小智云端的连接已断开")
+                    )
+            }
+            current.copy(
+                messages = kept + Message(content = text, isFromUser = false, isSystem = true)
+            )
+        }
+    }
+
     /** 当前正在生成的 AI 消息 id，null 表示下一条片段开新气泡 */
     private var aiMessageId: Long? = null
     private val aiTextBuffer = StringBuilder()
@@ -753,14 +796,16 @@ class VoiceAssistantViewModel @Inject constructor(
     private fun resetAiStream() {
         aiMessageId = null
         aiTextBuffer.setLength(0)
+        _state.update { it.copy(isAiStreaming = false) }
     }
 
     /** 把流式片段并入同一条 AI 消息，避免一条回复被拆成多条 */
     private fun appendAiText(fragment: String) {
         val piece = fragment.trim()
         if (piece.isEmpty()) return
-        // 纯表情不单独成条：表情已通过 emotion 驱动表情组件
-        if (isEmojiOnly(piece) && aiTextBuffer.isEmpty()) return
+        // 纯表情/颜文字片段一律不并进正文：表情已经由 emotion 驱动角色脸，
+        // 拼进消息只会让回复变成一整屏换行的 emoji（实测一次十来行）。
+        if (isEmojiOnly(piece)) return
 
         if (aiTextBuffer.isNotEmpty()) aiTextBuffer.append('\n')
         aiTextBuffer.append(piece)
@@ -770,10 +815,11 @@ class VoiceAssistantViewModel @Inject constructor(
         if (id == null) {
             val message = Message(id = System.nanoTime(), content = merged, isFromUser = false)
             aiMessageId = message.id
-            _state.update { it.copy(messages = it.messages + message) }
+            _state.update { it.copy(messages = it.messages + message, isAiStreaming = true) }
         } else {
             _state.update { current ->
                 current.copy(
+                    isAiStreaming = true,
                     messages = current.messages.map {
                         if (it.id == id) it.copy(content = merged) else it
                     }
@@ -1593,7 +1639,8 @@ class VoiceAssistantViewModel @Inject constructor(
                 isWakeupTriggered = true,
                 isContinuousWaiting = true,
                 wakeupStatus = "请继续说话（${CONTINUOUS_WAIT_MS / 1000}秒）...",
-                emotion = "👂"
+                emotion = "👂",
+                isAiStreaming = false
             )
         }
 
@@ -1713,7 +1760,8 @@ class VoiceAssistantViewModel @Inject constructor(
                 recordingSeconds = 0f,
                 isWakeupTriggered = false,
                 wakeupStatus = "等待唤醒",
-                emotion = "😶"
+                emotion = "😶",
+                isAiStreaming = false
             )
         }
         startWakeupListeningDelayed(1200)

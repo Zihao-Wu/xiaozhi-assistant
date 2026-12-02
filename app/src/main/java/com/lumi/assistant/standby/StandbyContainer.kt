@@ -130,6 +130,7 @@ fun StandbyContainer(
                 continuousRemainSeconds = state.continuousRemainSeconds,
                 isSpeaking = state.isSpeaking,
                 isConnected = state.isConnected,
+                isAiStreaming = state.isAiStreaming,
                 waveformBars = state.waveformBars,
                 messages = state.messages,
                 wakeupKeyword = wakeupKeyword,

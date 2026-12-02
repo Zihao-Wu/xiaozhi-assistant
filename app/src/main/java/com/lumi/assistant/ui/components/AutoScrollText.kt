@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -30,12 +31,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * 场景：小智一次会连说三五句（读长文、讲步骤），底部对话区给不了那么高，
  * 之前用 maxLines + Ellipsis 直接把后半段截掉，用户永远看不到结论。
- * 这里改成"窗口 + 自动滚动"：文字照常完整排版，视口只露出 [maxLines] 行，
- * 停 [pauseMs] 后匀速滚到底，再停留一会儿回到顶部循环。
+ * 这里改成"窗口 + 自动滚动"：文字照常完整排版，视口只露出 [maxLines] 行。
  *
- * 滚动由内部状态机驱动，**不会**因为文本流式追加而重置位置
- * （追加时 maxValue 变大，上一轮滚完会接着滚新增的部分）。
- * 换了一轮新对话时通过 [resetKey] 回到顶部。
+ * 服务端是**按句**下发的（tts.sentence 逐句到达，客户端拼成同一条消息），
+ * 所以滚动必须区分两个阶段，否则会出现"滚到一半又跳回开头"：
+ *
+ * - [streaming] = true（还在出字）：只朝底部跟随，不回头。新句子不断把 maxValue 推大，
+ *   视口就一路平滑跟着走；
+ * - [streaming] = false（这条回复说完了）：先停在底部，停一会儿后回到顶部，
+ *   再从头匀速滚一遍，让用户把整段话完整看一遍——只回放一次，然后静置在底部。
+ *
+ * 换了一轮新对话时通过 [resetKey] 回到顶部并重新开始。
  */
 @Composable
 fun AutoScrollText(
@@ -47,10 +53,13 @@ fun AutoScrollText(
     fontWeight: FontWeight = FontWeight.Normal,
     maxLines: Int = 3,
     resetKey: Any? = null,
+    streaming: Boolean = false,
     pauseMs: Long = 1400L
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
+    // 用 State 读取，避免把 streaming 当作 effect key 导致每来一句就重启滚动
+    val liveState = rememberUpdatedState(streaming)
 
     // 视口高度按行高 × 行数换算，保证"露出几行"是确定的
     val viewportHeight = remember(lineHeight, maxLines) {
@@ -59,26 +68,37 @@ fun AutoScrollText(
 
     LaunchedEffect(resetKey) {
         scrollState.scrollTo(0)
+        var replayed = false
 
         while (true) {
-            delay(pauseMs)
+            val live = liveState.value
+            // 生成中反应快一点，离手后放慢检查频率即可
+            delay(if (live) 200L else 1000L)
+
             val max = scrollState.maxValue
-            if (max <= 0) continue          // 一屏放得下，不滚
+            if (max <= 0) continue                 // 一屏放得下，不滚
 
             val remaining = max - scrollState.value
-            if (remaining <= 2) {
-                // 已到底：停一会儿，回到顶部再看
-                delay(pauseMs)
-                scrollState.animateScrollTo(0, animationSpec = tween(400))
+            if (remaining > 2) {
+                // 有新内容在下面：跟上去。生成中跟得更快，避免一直落后于朗读进度。
+                val distanceDp = with(density) { remaining.toDp().value }
+                val speed = if (live) 55f else 30f
+                val duration = (distanceDp / speed * 1000f).toInt().coerceIn(240, 8000)
+                scrollState.animateScrollTo(
+                    value = scrollState.maxValue,
+                    animationSpec = tween(duration, easing = LinearEasing)
+                )
                 continue
             }
-            // 约 30dp/s 的阅读速度，短距离不至于一闪而过，长文也不会拖太久
-            val distanceDp = with(density) { remaining.toDp().value }
-            val duration = (distanceDp / 30f * 1000f).toInt().coerceIn(700, 8000)
-            scrollState.animateScrollTo(
-                value = scrollState.maxValue,
-                animationSpec = tween(duration, easing = LinearEasing)
-            )
+
+            // 已经到底
+            if (live) continue                     // 还在出字：就停在底部等下一句，绝不回头
+            if (replayed) continue                 // 已经回放过了：静置在底部
+
+            // 说完了：停一下让人读完结尾，再回到顶部完整重放一遍
+            delay(pauseMs)
+            scrollState.animateScrollTo(0, animationSpec = tween(500))
+            replayed = true
         }
     }
 
