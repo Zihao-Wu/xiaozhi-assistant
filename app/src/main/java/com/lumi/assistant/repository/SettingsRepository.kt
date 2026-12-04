@@ -49,7 +49,7 @@ class SettingsRepository(private val context: Context) {
                 volumeThreshold = normalizeVolumeThreshold(preferences[VAD_VOLUME_THRESHOLD])
             ),
             wakeup = WakeupSettings(
-                keyword = preferences[WAKEUP_KEYWORD] ?: "Hey Jarvis"
+                keyword = normalizeWakeupKeyword(preferences[WAKEUP_KEYWORD])
             ),
             weather = WeatherSettings(
                 enabled = preferences[WEATHER_ENABLED] ?: true,
@@ -81,6 +81,23 @@ class SettingsRepository(private val context: Context) {
         return when {
             stored == null -> default
             stored >= 900 -> default
+            else -> stored
+        }
+    }
+
+    /**
+     * 唤醒词迁移。
+     *
+     * 旧版本内置的是 openWakeWord 英文模型，设置里存的是 "Hey Jarvis" / "Alexa"；
+     * 换成中文 KWS 后这些值没有对应关键词，读到就归位到中文默认词，
+     * 否则设置页会显示一个永远唤不醒的词。
+     */
+    private fun normalizeWakeupKeyword(stored: String?): String {
+        val default = WakeupSettings().keyword
+        return when {
+            stored.isNullOrBlank() -> default
+            stored.equals("Hey Jarvis", ignoreCase = true) -> default
+            stored.equals("Alexa", ignoreCase = true) -> default
             else -> stored
         }
     }

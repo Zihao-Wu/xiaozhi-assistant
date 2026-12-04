@@ -115,10 +115,9 @@ dependencies {
     // Opus Codec for audio decoding - JNI wrapper (local AAR)
     implementation(files("libs/opus.aar"))
 
-    // 唤醒推理直接使用 onnxruntime，不再依赖 xyz.rementia:openwakeword ——
-    // 其录音侧把 PCM 归一化到 [-1,1]，与 mel 模型要求的 int16 数值范围不符，
-    // 会导致置信度恒定、永不唤醒。
-    implementation(libs.onnxruntime.android)
+    // 唤醒推理走 sherpa-onnx（见 jniLibs/ 与 com.k2fsa.sherpa.onnx），
+    // 不再需要 onnxruntime-android 的 Java API：sherpa 自带 libonnxruntime.so，
+    // 同时存在两份同名 .so 会冲突，而且 1.18 与 sherpa 内置的 1.28 版本不一致。
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

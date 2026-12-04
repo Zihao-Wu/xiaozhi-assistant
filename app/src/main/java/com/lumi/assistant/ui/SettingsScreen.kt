@@ -108,6 +108,30 @@ fun SettingsScreen(
                 }
             }
 
+            // 开机自启动说明
+            // 代码侧已经监听 BOOT_COMPLETED/QUICKBOOT_POWERON 并拉起界面，
+            // 但 MIUI 还有两道系统级闸门（自启动管理、后台弹出界面），只能引导用户去开。
+            SettingsSection(title = "开机自启动") {
+                Text(
+                    text = "已开启：开机后自动拉起待机界面，并启动麦克风前台服务开始监听唤醒词。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "小米/红米需额外授权，否则系统会拦掉开机广播或拒绝后台弹出界面：" +
+                        "① 安全中心 → 自启动管理 → 允许本应用；" +
+                        "② 权限管理 → 后台弹出界面 → 允许。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val context = LocalContext.current
+                OutlinedButton(
+                    onClick = { openAutoStartSettings(context) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("打开权限设置")
+                }
+            }
+
             // 唤醒词配置部分
             SettingsSection(title = "唤醒词配置") {
                 var keyword by remember(settings.wakeup.keyword) {
@@ -123,9 +147,9 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    text = "唤醒词由内置 ONNX 模型决定，改文字不会改变识别内容。" +
-                        "内置模型均为英文预训练模型，点击下方按钮切换；" +
-                        "中文唤醒词需要训练专用模型后放入 assets 并登记。",
+                    text = "唤醒词由内置中文关键词模型（sherpa-onnx KWS）识别，点下方按钮选一个，" +
+                        "保存后立即生效，不需要训练。模型本身支持任意中文词，想加新词只需在 " +
+                        "assets/kws/keywords.txt 里补一行拼音（如 n ǐ h ǎo x iǎo zh ì @你好小智）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -247,6 +271,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * 跳到系统的自启动/权限管理页。
+ *
+ * MIUI 的自启动管理没有公开的 action，只能靠它私有的 APP_PERM_EDITOR；
+ * 跳不过去就退回应用详情页，至少用户能顺着找到权限入口。
+ */
+private fun openAutoStartSettings(context: android.content.Context) {
+    val candidates = listOf(
+        android.content.Intent("miui.intent.action.APP_PERM_EDITOR")
+            .putExtra("extra_pkgname", context.packageName),
+        android.content.Intent("miui.intent.action.OP_AUTO_START")
+            .putExtra("extra_pkgname", context.packageName),
+        android.content.Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.parse("package:${context.packageName}")
+        )
+    )
+    for (intent in candidates) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
     }
 }
 

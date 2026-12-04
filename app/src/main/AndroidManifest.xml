@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 开机自启：桌面设备断电恢复后要自己起来，不能靠人去点图标 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 熄屏被唤醒词唤醒后解除滑动锁（无密码锁屏）：Android 6/7 上 window flag 无效，
          只能走 KeyguardManager.newKeyguardLock().disableKeyguard()，需要此权限 -->
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
@@ -52,6 +54,19 @@
             android:name=".service.WakeupForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- 开机自启。QUICKBOOT_POWERON 是 MIUI/HTC 的"快速开机"广播，
+             只监听 BOOT_COMPLETED 的话在这些 ROM 上开机不会触发。 -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

@@ -32,8 +32,8 @@ data class VadSettings(
  * 唤醒词配置
  */
 data class WakeupSettings(
-    /** 唤醒关键词 */
-    val keyword: String = "Hey Jarvis"
+    /** 唤醒关键词（sherpa-onnx KWS 下是中文词，引擎内部转成拼音 token） */
+    val keyword: String = "你好，小智"
 )
 
 /**

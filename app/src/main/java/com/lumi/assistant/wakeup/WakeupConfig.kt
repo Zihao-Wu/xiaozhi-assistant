@@ -1,78 +1,77 @@
 package com.lumi.assistant.wakeup
 
 /**
- * 语音唤醒配置（openwakeword + onnxruntime-android）
+ * 语音唤醒配置（sherpa-onnx KWS 中文关键词检测）
  *
- * 引擎基于 ONNX 模型，唤醒词由模型文件决定，无法用任意文本动态生成。
- * 内置模型均为 openwakeword 官方预训练模型（v0.1 架构，需配合 mel/embedding v0.1）。
+ * 引擎换成 sherpa-onnx 的 Zipformer-transducer 关键词检测后，唤醒词不再是"一个词一个模型"：
+ * 模型只有一个（3.3M 参数，本质是微型流式识别），解码时被约束成只输出给定关键词，
+ * 所以**改唤醒词只是换一行拼音文本**，不需要训练、也不需要重新打包模型。
  *
- * 若要换成中文唤醒词（如"你好小智"），需要用 openwakeword 训练流程产出同架构
- * 的 onnx 模型，放入 assets 后在 [AVAILABLE_MODELS] 中登记即可，无需改代码逻辑。
+ * 关键词行的格式：`声母 韵母 声母 韵母 ... @显示名`，例如
+ *   n ǐ h ǎo x iǎo zh ì @你好小智
+ * 拼音 token 必须存在于 assets/kws/tokens.txt，写错了启动会直接报错。
  */
 object WakeupConfig {
 
-    /** 默认唤醒词模型文件名（位于 app/src/main/assets/） */
-    const val WAKE_WORD_MODEL = "hey_jarvis_v0.1.onnx"
+    // ===== 模型文件（assets 内相对路径）=====
+    const val ENCODER_MODEL = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+    const val DECODER_MODEL = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+    const val JOINER_MODEL = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+    const val TOKENS_FILE = "kws/tokens.txt"
+    const val KEYWORDS_FILE = "kws/keywords.txt"
 
-    /** 唤醒词显示名称，随模型保持一致 */
-    const val WAKE_WORD_NAME = "Hey Jarvis"
+    /** 默认唤醒词显示名 */
+    const val WAKE_WORD_NAME = "你好，小智"
 
     /**
-     * 唤醒置信度阈值。
-     *
-     * openwakeword 官方推荐 0.5；本机实测近场真人峰值约 0.72，但远距离/小声时
-     * 峰值会明显下降，0.35 容易漏触发。
-     * 由 0.35 -> 0.26，配合 REQUIRED_HITS=2 的双帧确认，误触风险仍可控；
-     * 若日常噪声环境下出现误唤醒，可在设置页「唤醒灵敏度」回调。
+     * 触发阈值（0~1）。值越小越灵敏、误唤醒越多。
+     * 0.25 是 sherpa 官方示例的默认值，实测先按这个跑，误唤醒多就往上调。
      */
-    const val WAKE_WORD_THRESHOLD = 0.26f
+    const val KEYWORDS_THRESHOLD = 0.25f
 
-    /** 唤醒触发后的冷却时间，防止重复触发 */
+    /** 唤醒触发后的冷却时间，防止一句话重复触发 */
     const val DETECTION_COOLDOWN_MS = 2000L
 
-    /** ONNX 通用预处理模型（引擎必需，位于 assets 根目录） */
-    const val MEL_SPECTROGRAM_MODEL = "melspectrogram.onnx"
-    const val EMBEDDING_MODEL = "embedding_model.onnx"
-
-    /** 音频参数（引擎内部按 16kHz 单声道采集） */
+    /** 音频参数（16kHz 单声道，KWS 模型固定要求） */
     const val SAMPLE_RATE = 16000
     const val CHANNEL_COUNT = 1
 
     /**
-     * 内置可选模型：显示名 -> 模型文件。
-     * 设置页的唤醒词输入会先按显示名匹配，匹配不到则沿用默认模型。
+     * 内置可切换的唤醒词：显示名 -> 关键词行。
+     *
+     * 加新词时把对应拼音行写进来即可（声母、带调韵母用空格分隔，中文放 @ 后面）。
+     * 如果某个拼音 token 不在 tokens.txt 里，启动会报 "Failed to create ... KeywordSpotter"。
      */
     val AVAILABLE_MODELS: Map<String, String> = linkedMapOf(
-        "Hey Jarvis" to "hey_jarvis_v0.1.onnx",
-        "Alexa" to "alexa_v0.1.onnx"
+        "你好，小智" to "n ǐ h ǎo x iǎo zh ì @你好小智",
+        "小智小智" to "x iǎo zh ì x iǎo zh ì @小智小智",
+        "小爱同学" to "x iǎo ài t óng x ué @小爱同学"
     )
 
     /**
-     * 设置页输入的唤醒词映射到实际模型文件名。
-     * @return 实际使用的模型文件名
+     * 把设置页里保存的唤醒词文本解析成真正喂给引擎的关键词行。
+     *
+     * 允许用户直接输入中文（"你好小智"/"你好，小智"都能匹配内置词），
+     * 匹配不到就退回默认词——总比引擎起不来好。
      */
-    fun resolveModel(keyword: String): String {
-        val key = keyword.trim()
-        // 允许直接输入文件名
-        if (key.endsWith(".onnx") && AVAILABLE_MODELS.containsValue(key)) return key
-        AVAILABLE_MODELS.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
-            ?.let { return it.value }
-        // 兼容旧值
-        return when (key.lowercase()) {
-            "hello world", "你好世界" -> "hey_jarvis_v0.1.onnx"
-            "multiple words", "多关键词" -> "alexa_v0.1.onnx"
-            else -> WAKE_WORD_MODEL
-        }
+    fun resolveKeywords(keyword: String): String {
+        val key = normalize(keyword)
+        if (key.isEmpty()) return AVAILABLE_MODELS.values.first()
+        AVAILABLE_MODELS.entries.firstOrNull { normalize(it.key) == key }?.let { return it.value }
+        // 允许直接存关键词行（拼音 token 形式），给手工定制留个口子
+        if (keyword.contains("@") && keyword.any { it.isWhitespace() }) return keyword.trim()
+        return AVAILABLE_MODELS.values.first()
     }
 
-    /**
-     * 设置页输入的唤醒词对应的显示名称
-     */
+    /** 关键词行 -> 显示名（取 @ 后面的中文） */
     fun resolveName(keyword: String): String {
-        val key = keyword.trim()
-        AVAILABLE_MODELS.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }
-            ?.let { return it.key }
-        AVAILABLE_MODELS.entries.firstOrNull { it.value == key }?.let { return it.key }
-        return WAKE_WORD_NAME
+        val key = normalize(keyword)
+        AVAILABLE_MODELS.entries.firstOrNull { normalize(it.key) == key }?.let { return it.key }
+        val line = resolveKeywords(keyword)
+        return line.substringAfter("@", WAKE_WORD_NAME).trim()
     }
+
+    /** 去掉标点与空白，只留下文字，用于宽松匹配"你好，小智"和"你好小智" */
+    private fun normalize(text: String): String =
+        text.filter { it.isLetterOrDigit() }.lowercase()
 }
