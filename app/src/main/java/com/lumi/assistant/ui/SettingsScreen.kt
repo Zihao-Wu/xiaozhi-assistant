@@ -20,7 +20,7 @@ import java.util.*
 /**
  * 设置页面
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -138,33 +138,50 @@ fun SettingsScreen(
                     mutableStateOf(settings.wakeup.keyword)
                 }
 
-                OutlinedTextField(
-                    value = keyword,
-                    onValueChange = { keyword = it },
-                    label = { Text("唤醒词") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
+                // 常用唤醒词：标签组按宽度自动换行。
+                // 之前是固定 Row，三个词在窄屏上会挤成一行、最后一个被裁到屏幕外。
                 Text(
-                    text = "唤醒词由内置中文关键词模型（sherpa-onnx KWS）识别，点下方按钮选一个，" +
-                        "保存后立即生效，不需要训练。模型本身支持任意中文词，想加新词只需在 " +
-                        "assets/kws/keywords.txt 里补一行拼音（如 n ǐ h ǎo x iǎo zh ì @你好小智）。",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "常用唤醒词",
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // 内置模型快捷切换，省去手动输入模型名
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val current = com.lumi.assistant.wakeup.WakeupConfig.resolveName(keyword)
                     com.lumi.assistant.wakeup.WakeupConfig.AVAILABLE_MODELS.keys.forEach { name ->
-                        OutlinedButton(
-                            onClick = { keyword = name },
-                            enabled = keyword != name
-                        ) {
-                            Text(name)
-                        }
+                        FilterChip(
+                            selected = current == name,
+                            onClick = {
+                                keyword = name
+                                // 点一下就用，不必再按一次"保存"
+                                if (settings.wakeup.keyword != name) onUpdateWakeupKeyword(name)
+                            },
+                            label = { Text(name) }
+                        )
                     }
                 }
+
+                OutlinedTextField(
+                    value = keyword,
+                    onValueChange = { keyword = it },
+                    label = { Text("自定义唤醒词") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    supportingText = {
+                        Text("填上面的内置词，或直接粘关键词行，如 n ǐ h ǎo x iǎo zh ì @你好小智")
+                    }
+                )
+
+                Text(
+                    text = "唤醒词由内置中文关键词模型（sherpa-onnx KWS）识别，保存后立即生效，不需要训练。" +
+                        "想加新词，在 assets/kws/keywords.txt 里补一行拼音即可。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 if (keyword != settings.wakeup.keyword) {
                     Button(
